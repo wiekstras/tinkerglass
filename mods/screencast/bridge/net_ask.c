@@ -168,3 +168,25 @@ int net_ask_signal(const char *peer, char *out, size_t n) {
     const char *args[] = { "signal", peer && *peer ? "--peer" : NULL, peer, NULL };
     return ask_args(args, SIGNAL_MS, NULL, out, n);
 }
+
+void net_ask_page(void) {
+    const char *bin = getenv("TG_NETWORK_BIN");
+    char path[320];
+    snprintf(path, sizeof path, "%s", bin && *bin ? bin : TG_PATH_CURRENT "/" TG_NETWORK_BIN);
+    char **env = child_env();
+    if (!env) return;
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (fork() == 0) {
+            setsid();
+            for (int fd = 3; fd < 1024; fd++) close(fd);
+            int nul = open("/dev/null", O_RDWR);
+            if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); }
+            char *argv[] = { path, (char *)"page", NULL };
+            execve(path, argv, env);
+        }
+        _exit(0);
+    }
+    free(env);
+    if (pid > 0) while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+}

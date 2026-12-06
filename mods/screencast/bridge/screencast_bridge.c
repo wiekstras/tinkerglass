@@ -1188,7 +1188,10 @@ static int serve_net(void) {
     cast_cfg_t cfg;
     if (net_ask_up(&g_exit, &link, msg, sizeof msg) < 0) {
         if (g_exit) vlog("stopped while the network came up");
-        else vlog("the network is not up: %s", msg);
+        else {
+            vlog("the network is not up: %s", msg);
+            net_ask_page();
+        }
         return g_exit ? 0 : 1;
     }
     /* the link is still ours only while the holder is the one the bridge before the re-execution got */

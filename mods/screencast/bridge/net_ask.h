@@ -31,5 +31,7 @@ int net_ask_signal(const char *peer, char *out, size_t n);
 int net_ask_release(const net_link_t *link);
 /* plain `network down`, whoever holds the link: only for the user's own "stop Screen Cast and network" */
 void net_ask_down(void);
+/* opens the goggles' Network page (`network page`) on its own, so the user sees why the link is not up */
+void net_ask_page(void);
 
 #endif
