@@ -582,20 +582,26 @@ void net_summary(net_summary_t *o) {
 }
 
 static int cmd_status(int json) {
-    net_summary_t m;
-    net_summary(&m);
-    const char *configured = mode_name(m.cfg.mode);
     if (!json) {
         state_t s;
+        net_cfg_t cfg;
         int k = state_live(&s);
         if (k == ST_NONE) memset(&s, 0, sizeof s);
         s.kind = k;
-        snprintf(s.address, sizeof s.address, "%s", m.address);
+        if (k == ST_UP && !wifi_dry_run()) {
+            char now[INET_ADDRSTRLEN];
+            if (iface_addr(s.ifname, now, sizeof now) == 0) snprintf(s.address, sizeof s.address, "%s", now);
+            else s.address[0] = 0;
+        }
+        net_config(&cfg);
         char extra[64];
-        snprintf(extra, sizeof extra, "configured=%s\n", configured);
+        snprintf(extra, sizeof extra, "configured=%s\n", mode_name(cfg.mode));
         print_state(&s, extra);
         return 0;
     }
+    net_summary_t m;
+    net_summary(&m);
+    const char *configured = mode_name(m.cfg.mode);
     state_t s;
     int k = state_live(&s);
     putchar('{');
