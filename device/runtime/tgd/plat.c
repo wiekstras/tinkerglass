@@ -198,6 +198,45 @@ int plat_prop_set(const char *name, const char *value) {
     return tgc_write_str(p, value);
 }
 
+/* ext4 refuses a read-only remount while an unlinked file of it is still in use: a deleted
+ * file under the simulated mount that a process maps or has open (the tests' own processes). */
+static int deleted_in_use(const char *mountpoint) {
+    char root[TGC_PATH_MAX];
+    tgc_path(root, sizeof root, mountpoint);
+    size_t rl = strlen(root);
+    DIR *pd = opendir("/proc");
+    if (!pd) return 0;
+    struct dirent *e;
+    int busy = 0;
+    while (!busy && (e = readdir(pd))) {
+        if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
+        char p[TGC_PATH_MAX], *line = NULL;
+        size_t cap = 0;
+        snprintf(p, sizeof p, "/proc/%s/maps", e->d_name);
+        FILE *f = fopen(p, "r");
+        while (f && !busy && getline(&line, &cap, f) > 0) {
+            char *at = strstr(line, root);
+            busy = at && at[rl] == '/' && strstr(at, " (deleted)");
+        }
+        free(line);
+        if (f) fclose(f);
+        snprintf(p, sizeof p, "/proc/%s/fd", e->d_name);
+        DIR *fd = opendir(p);
+        struct dirent *x;
+        while (fd && !busy && (x = readdir(fd))) {
+            char l[TGC_PATH_MAX], t[TGC_PATH_MAX];
+            snprintf(l, sizeof l, "%s/%s", p, x->d_name);
+            ssize_t r = readlink(l, t, sizeof t - 1);
+            if (r <= 0) continue;
+            t[r] = 0;
+            busy = !strncmp(t, root, rl) && t[rl] == '/' && strstr(t, " (deleted)");
+        }
+        if (fd) closedir(fd);
+    }
+    closedir(pd);
+    return busy;
+}
+
 static void mount_flag(char *out, size_t n, const char *mountpoint) {
     char abs[TGC_PATH_MAX];
     snprintf(abs, sizeof abs, "/mounts%s.rw", mountpoint);
@@ -207,6 +246,7 @@ static void mount_flag(char *out, size_t n, const char *mountpoint) {
 int plat_remount(const char *mountpoint, int rw) {
     char p[TGC_PATH_MAX], dir[TGC_PATH_MAX];
     if (getenv("TG_TEST_REMOUNT_FAIL")) return -1;
+    if (!rw && deleted_in_use(mountpoint)) { errno = EBUSY; return -1; }
     mount_flag(p, sizeof p, mountpoint);
     snprintf(dir, sizeof dir, "%s", p);
     *strrchr(dir, '/') = 0;

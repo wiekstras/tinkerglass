@@ -34,6 +34,20 @@ int tgc_mkdirs(const char *path, mode_t mode);
 int tgc_rm_rf(const char *path);
 int tgc_fsync_dir(const char *dir);
 int tgc_copy_file(const char *src, const char *dst, mode_t mode);
+/* Hold the version lock of version directory `dir` (run/versions/<dir>, shared, never
+ * written): every long-running process that runs code of that version holds it, so a pruned
+ * version is deleted only once nobody does (tgd install.c). inherit: children keep it across
+ * exec (no O_CLOEXEC). Returns the fd, -1 on failure. */
+int tgc_version_hold(const char *dir, int inherit);
+#define TGC_INHERIT_FD_MIN 10
+/* The version dir this program runs from (".../<dir>/bin/<prog>"); -1 when it is not one. */
+int tgc_self_version(char *out, size_t n);
+/* A version dir's `handover` file (TG_FILE_HANDOVER) holds this number: its processes hold
+ * version locks, and its tgd (`resume`) and tg-usbd (`--adopt`) take over from a running one
+ * across exec. Raise it with every change of what crosses the exec: tgd's session lock fd and
+ * `resume` arguments, tg-usbd's descriptors, roles and `--adopt` arguments (an adopting
+ * tg-usbd writes no descriptors of its own: the functions keep the old version's). */
+#define TGC_HANDOVER 1
 
 /* 1 if a session (tgd start/boot) currently holds the session lock. */
 int tgc_session_running(void);

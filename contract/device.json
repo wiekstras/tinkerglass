@@ -18,6 +18,7 @@
     "state": "/data/vendor/tinkerglass/state",
     "log": "/data/vendor/tinkerglass/log",
     "run": "/data/vendor/tinkerglass/run",
+    "versions": "/data/vendor/tinkerglass/run/versions",
     "stage": "/data/vendor/tinkerglass/stage",
     "ui_binary": "/system/bin/dji_glasses",
     "dji_lib_dir": "/system/lib64",
@@ -34,6 +35,8 @@
     "ui_fonts": "lib/ui",
     "tgd": "bin/tgd",
     "usbd": "bin/tg-usbd",
+    "usbd_lock": "usbd.lock",
+    "handover": "handover",
     "usb_mode": "usb_mode",
     "boot_rc": "boot.rc",
     "loader": "lib/loader.so",
@@ -72,7 +75,9 @@
     "hub_imu_on": "hub/imu_on",
     "link": "core/bin/tinkerglass_link",
     "link_lock": "link/link.lock",
-    "app_ready": "ready"
+    "app_ready": "ready",
+    "remote_keys": "remote.keys",
+    "remote_lock": "remote.lock"
   },
   "labels": {
     "exec": "u:object_r:dji_services_exec:s0",
@@ -85,13 +90,14 @@
     "$comment": "Mode and label of every directory tinkerglass creates. tgd creates and repairs them (commit and every session start), with umask 022, so the result is the same whatever created a directory first. The host creates only the stage (with the data mode) before tgd exists on the goggles.",
     "vendor": { "mode": "0755", "label": "file", "$comment": "vendor_root, every directory inside a version, the RAM tmpfs root" },
     "data": { "mode": "0771", "label": "data", "$comment": "data_dirs, stage and the per-mod dirs. system_data_file, not vendor_data_file: under enforcing dji_services may only use files in vendor_data_file dirs (no getattr, read, create on the dirs), while dji_domain has full dir and file rights on core_data_file_type (the label of DJI's /data/dji)" },
-    "data_dirs": ["data_root", "config", "data", "state", "log", "run"],
+    "data_dirs": ["data_root", "config", "data", "state", "log", "run", "versions"],
     "mod_dirs": ["run", "data"]
   },
   "init": {
     "service_boot": "tinkerglass_boot",
     "service": "tinkerglass",
     "ui_service": "dji_glasses",
+    "usbd_service": "tinkerglass_usbd",
     "session_domain": "u:r:dji_services:s0",
     "trigger_property": "dji.glasses_service",
     "boot_trigger_property": "dji.tinkerglass.boot",
@@ -122,6 +128,12 @@
     "crash_max": 3,
     "bypass_poll_ms": 3000,
     "stop_timeout_ms": 5000,
+    "trash_wait_ms": 5000,
+    "trash_rename_max": 100,
+    "version_hold_tries": 5,
+    "usbd_stop_ms": 3000,
+    "usbd_follow_ms": 2000,
+    "finalize_retry_ms": 3000,
     "max_files": 512,
     "max_path": 200,
     "ram_bytes": 33554432,
@@ -143,7 +155,15 @@
     "hub_stopper_ms": 3000,
     "link_payload_max": 16384,
     "link_launch_take_ms": 2000,
-    "link_ready_max_ms": 15000
+    "link_ready_max_ms": 15000,
+    "remote_port": 47820,
+    "remote_conn_max": 4,
+    "remote_handshake_ms": 5000,
+    "remote_request_ms": 10000,
+    "remote_frame_max": 65536,
+    "remote_exec_max_ms": 900000,
+    "remote_keys_max": 16,
+    "remote_stop_ms": 3000
   },
   "keys_note": "Hardware buttons as the UI reads them (getevent on fw 01.00.1600). The joystick (omc_keys, a uinput device) reports both axes mirrored: pushing it up sends KEY_DOWN. A physical press lasts about 240 ms; injected taps use key_hold_ms (100): with sendevent process overhead, 240 ms sometimes auto-repeats.",
   "keys": {

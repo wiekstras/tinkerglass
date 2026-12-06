@@ -1,6 +1,6 @@
 // Mod manifest (mod.json, schema 2): types and validation. Used by the build,
 // the install planner and the web app. See docs/mods.md.
-
+import { device } from "./contract.ts";
 
 export interface MenuEntry {
   label: string;
@@ -69,6 +69,8 @@ export interface Manifest {
 }
 
 const ID = /^(core\.)?[a-z][a-z0-9_]{1,31}$/;
+/** run/<id> is a mod's directory; run/versions holds the version locks. */
+const RESERVED_IDS = [device.paths.versions.split("/").pop()!];
 const TOKEN = /^[A-Za-z0-9._+-]{1,63}$/;
 const ARG = /^[A-Za-z0-9._,:=/+-]{1,64}$/;
 const KEY = /^[a-z][a-z0-9_]{0,31}$/;
@@ -80,6 +82,7 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
   const x = m as Manifest;
   if (x.schema !== 2) fail("schema must be 2");
   if (typeof x.id !== "string" || !ID.test(x.id)) fail(`bad id ${JSON.stringify(x.id)}`);
+  if (RESERVED_IDS.includes(x.id)) fail(`id ${x.id} is reserved (a directory of the device's run tree)`);
   if (typeof x.name !== "string" || !x.name) fail("name missing");
   if (typeof x.version !== "string" || !TOKEN.test(x.version)) fail("bad version");
   if (typeof x.summary !== "string" || !x.summary) fail("summary missing");

@@ -36,6 +36,8 @@ manifests, plans an install and transfers an extracted staging tree with a line-
   core/bin/tinkerglass_hub                 the hub; core/bin/tinkerglass_settings the settings app
                                        (dji_services_exec)
   mods/<id>/...                         mod libraries, binaries, assets
+  handover                              "1": its programs hold version locks and hand over on exec
+/vendor/tinkerglass/.trash-<boot>-<n>-<dir>/  a dropped version, until nothing runs from it
 /data/vendor/tinkerglass/
   config/<id>.conf                      user settings (key=value), never touched by an install
   data/<id>/                            user data (images, ...), kept on uninstall unless purged
@@ -47,6 +49,8 @@ manifests, plans an install and transfers an extracted staging tree with a line-
   run/                                  cleared on every start: health, breadcrumb, session, leases
   run/hub/                              the hub's socket and lock; imu_on (kept until a stop
                                        of the MCU attitude stream is confirmed)
+  run/versions/<dir>                    version locks (see "Previous version on /vendor")
+  run/session.lock  run/usbd.lock       held by the session and tg-usbd; name the version they run
   stage/                                upload area of an install in progress
 ```
 
@@ -174,12 +178,18 @@ stock UI: about 13–15 s per update. Now a running session switches in place: t
 and commits while the session runs (the commit writes the new version next to the running one
 and swaps `current`; the running UI keeps its mapped files), then writes `run/switch.req`.
 `tgd` loads the new version (index, preload, hub), stops the menu's apps, the hub and the
-modded UI (which is past its settle time), and starts the new version's UI at once, with no
-stock UI in between. Health, finalize and rollback work as for a start. Not switched in place:
-a move between RAM and `/vendor` (the commit stops the session then), and a new `tgd` (the
-running one stays until the next start), so those stop and start as before. A boot session
-that is healthy but not yet stable counts as a good boot when it switches. Restarting a running
-session (`tg start`, the app's Restart) uses the reload request the same way.
+modded UI (which is past its settle time), then executes the new version's `tgd` in the same
+process (`tgd resume <fd>`: the session lock, pending requests and the stopped stock UI carry
+over), which starts the new version's UI at once, with no stock UI in between. So nothing of the
+session runs from the old version afterwards. Health, finalize and rollback work as for a
+start. Not switched in place: a move between RAM and `/vendor` (the commit stops the session
+then), and a new `tgd` (the host stops and starts the session for it, so the handover is always
+between identical `tgd` binaries; when the new version's `tgd` is the very file already running,
+the switch stays in the process). If the new `tgd` cannot take over or does not run, the old one
+keeps the session: it holds the lock of its own version and of the loaded one, and lets go of an
+intermediate version at the next switch. A boot session that is healthy but not yet stable counts
+as a good boot when it switches. Restarting a running session (`tg start`, the app's Restart) uses
+the reload request the same way.
 
 ### Starting apps from a host
 
@@ -199,13 +209,52 @@ extra safety.
 ### Previous version on `/vendor`
 
 An install writes the new version next to the running one and swaps `current`. The previous
-version is kept only until the new one has reported healthy once; the installer then deletes it
+version is kept only until the new one has reported healthy once; the installer then drops it
 (`tgd finalize`). If the new version never gets healthy, the installer swaps back
 (`tgd rollback`). There is no long-term rollback copy.
 
-A version that a running program still comes from is kept until a later install: `tg-usbd`
-(below) runs through installs, and ext4 refuses the read-only remount while a deleted binary is
-in use.
+A dropped version is never deleted in place: it is renamed into the trash,
+`/vendor/tinkerglass/.trash-<boot id>-<n>-<dir>`. A program that still runs or maps a file of it
+(the UI's preloaded libraries, `tg-usbd`, a session's `tgd`) keeps a linked file, and ext4
+refuses the read-only remount of `/vendor` only for unlinked files in use. The trash is emptied
+at commit, finalize, rollback and uninstall, never at boot: an entry goes when it is from an
+earlier boot (the boot id says so) or nobody holds its version lock, waiting up to
+`trash_wait_ms` (5 s) for the old version's programs to finish exiting. What is still held stays,
+inert (no `current` points at it), until the next of those commands. `/vendor` is read-write only
+to rename into the trash and to delete; waiting for a lock happens read-only, and it is remounted
+for the deletion only when an entry can go. When `finalize` lists the previous version among the
+entries that stayed (`left`), the host asks once more `finalize_retry_ms` (3 s) later. A commit
+that finds too little room on `/vendor` empties the trash first and then looks again.
+
+Every entry that stays is logged with the reason: the lock that is still held, the holder of
+unknown version, or the file that could not be removed.
+
+Version locks are files in `run/versions/<dir>`, held shared by every long-running process of
+that version: the session's `tgd` (inherited by the UI, the hub, the link, the menu's apps and
+their children, so an orphan of a killed `tgd` holds it too), `tg-usbd`, and `tgd usb enter`.
+`run/session.lock` and `run/usbd.lock` name the version their holder runs; a session or a
+running `tg-usbd` that names none (a version from before version locks, or a failed lock) keeps
+all of this boot's trash. A version from before version locks (no `handover` file in the version
+dir) stays until a command after the next boot. Rollback and uninstall run from a copy of `tgd`
+in `run/`, so the version they drop is not theirs. `tgd status` counts the trash (`trash`); it
+is not one of `other_versions`.
+
+`tg-usbd` follows `current`: when another version is current (checked every `usbd_follow_ms`,
+2 s), it executes that version's `tg-usbd` with its open `ep0` files (`--adopt`): the functions
+stay bound, USB does not drop, and the old version is free.
+
+Uninstall leaves nothing of ours on `/vendor` or in `run/`. It stops the session and `tg-usbd`
+(`ctl.stop tinkerglass_usbd`: our interfaces stay configured but quiet, ADB keeps working), then,
+before it removes anything, looks for processes that still hold a version: a descriptor of a
+version lock or of a file under the vendor root, an executable or a mapping there (`/proc/<pid>/fd`,
+`exe`, `maps`; readable because the session is permissive, I8). If any is left after
+`trash_wait_ms`, uninstall fails with their pids and names (`uninstall refused, nothing was
+removed: … pid 1234 (tinkerglass_hub, v0.3.0-…)`), starts `tg-usbd` again (in the USB mode its
+restart rebinds the gadget: ADB drops for a moment), and leaves the install in place (boot
+trigger, boot rc, `current`; the session stays stopped). Otherwise the trigger, the rc, every
+version and trash entry and `run/` (with its version locks) go. The USB mode stays bound without
+`tg-usbd` until a restart; `tgd status` says so (`usb.daemon: false`), and a host install or
+start then starts `tg-usbd` again (`tgd usb switch`), which rebinds the gadget.
 
 ### USB mode
 

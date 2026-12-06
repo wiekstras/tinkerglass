@@ -20,6 +20,7 @@
 #define TG_PATH_STATE "/data/vendor/tinkerglass/state"
 #define TG_PATH_LOG "/data/vendor/tinkerglass/log"
 #define TG_PATH_RUN "/data/vendor/tinkerglass/run"
+#define TG_PATH_VERSIONS "/data/vendor/tinkerglass/run/versions"
 #define TG_PATH_STAGE "/data/vendor/tinkerglass/stage"
 #define TG_PATH_UI_BINARY "/system/bin/dji_glasses"
 #define TG_PATH_DJI_LIB_DIR "/system/lib64"
@@ -35,6 +36,8 @@
 #define TG_FILE_UI_FONTS "lib/ui"
 #define TG_FILE_TGD "bin/tgd"
 #define TG_FILE_USBD "bin/tg-usbd"
+#define TG_FILE_USBD_LOCK "usbd.lock"
+#define TG_FILE_HANDOVER "handover"
 #define TG_FILE_USB_MODE "usb_mode"
 #define TG_FILE_BOOT_RC "boot.rc"
 #define TG_FILE_LOADER "lib/loader.so"
@@ -74,6 +77,8 @@
 #define TG_FILE_LINK "core/bin/tinkerglass_link"
 #define TG_FILE_LINK_LOCK "link/link.lock"
 #define TG_FILE_APP_READY "ready"
+#define TG_FILE_REMOTE_KEYS "remote.keys"
+#define TG_FILE_REMOTE_LOCK "remote.lock"
 
 #define TG_LABEL_EXEC "u:object_r:dji_services_exec:s0"
 #define TG_LABEL_LIB "u:object_r:vendor_file:s0"
@@ -85,14 +90,15 @@
 #define TG_TREE_VENDOR_LABEL TG_LABEL_FILE
 #define TG_TREE_DATA_MODE 0771
 #define TG_TREE_DATA_LABEL TG_LABEL_DATA
-#define TG_TREE_DATA_DIRS_COUNT 6
-#define TG_TREE_DATA_DIRS { TG_PATH_DATA_ROOT, TG_PATH_CONFIG, TG_PATH_DATA, TG_PATH_STATE, TG_PATH_LOG, TG_PATH_RUN }
+#define TG_TREE_DATA_DIRS_COUNT 7
+#define TG_TREE_DATA_DIRS { TG_PATH_DATA_ROOT, TG_PATH_CONFIG, TG_PATH_DATA, TG_PATH_STATE, TG_PATH_LOG, TG_PATH_RUN, TG_PATH_VERSIONS }
 #define TG_TREE_MOD_DIRS_COUNT 2
 #define TG_TREE_MOD_DIRS { TG_PATH_RUN, TG_PATH_DATA }
 
 #define TG_INIT_SERVICE_BOOT "tinkerglass_boot"
 #define TG_INIT_SERVICE "tinkerglass"
 #define TG_INIT_UI_SERVICE "dji_glasses"
+#define TG_INIT_USBD_SERVICE "tinkerglass_usbd"
 #define TG_INIT_SESSION_DOMAIN "u:r:dji_services:s0"
 #define TG_INIT_TRIGGER_PROPERTY "dji.glasses_service"
 #define TG_INIT_BOOT_TRIGGER_PROPERTY "dji.tinkerglass.boot"
@@ -118,6 +124,12 @@
 #define TG_LIMIT_CRASH_MAX 3
 #define TG_LIMIT_BYPASS_POLL_MS 3000
 #define TG_LIMIT_STOP_TIMEOUT_MS 5000
+#define TG_LIMIT_TRASH_WAIT_MS 5000
+#define TG_LIMIT_TRASH_RENAME_MAX 100
+#define TG_LIMIT_VERSION_HOLD_TRIES 5
+#define TG_LIMIT_USBD_STOP_MS 3000
+#define TG_LIMIT_USBD_FOLLOW_MS 2000
+#define TG_LIMIT_FINALIZE_RETRY_MS 3000
 #define TG_LIMIT_MAX_FILES 512
 #define TG_LIMIT_MAX_PATH 200
 #define TG_LIMIT_RAM_BYTES 33554432
@@ -141,6 +153,14 @@
 #define TG_LIMIT_LINK_PAYLOAD_MAX 16384
 #define TG_LIMIT_LINK_LAUNCH_TAKE_MS 2000
 #define TG_LIMIT_LINK_READY_MAX_MS 15000
+#define TG_LIMIT_REMOTE_PORT 47820
+#define TG_LIMIT_REMOTE_CONN_MAX 4
+#define TG_LIMIT_REMOTE_HANDSHAKE_MS 5000
+#define TG_LIMIT_REMOTE_REQUEST_MS 10000
+#define TG_LIMIT_REMOTE_FRAME_MAX 65536
+#define TG_LIMIT_REMOTE_EXEC_MAX_MS 900000
+#define TG_LIMIT_REMOTE_KEYS_MAX 16
+#define TG_LIMIT_REMOTE_STOP_MS 3000
 
 #define TG_KEY_BACK_DEV "event0"
 #define TG_KEY_BACK_CODE 158

@@ -3,7 +3,7 @@
 import type { Bundle } from "./bundle.ts";
 import { device, devPath, STAGE_TGD, type FirmwareInfo } from "./contract.ts";
 import { retrying, shq, shOk, sleep, type Device } from "./device.ts";
-import { tgd, tgdOk, isHealthy, journal, log as tgdLog, start, status, suspect, switchUsb, type TgdStatus } from "./tgd.ts";
+import { tgd, tgdOk, TgdRefused, isHealthy, journal, log as tgdLog, start, status, suspect, switchUsb, type TgdStatus } from "./tgd.ts";
 import { detectLegacy, removeLegacy } from "./legacy.ts";
 import { dirName } from "./manifest.ts";
 import { makePlan, type Plan, type Selection } from "./plan.ts";
@@ -137,8 +137,12 @@ export async function enterUsbMode(dev: Device, o: SessionOpts & { reconnect: ()
   return d;
 }
 
-/** Real install, goggles reachable, the mode enabled and not active: the USB switch applies. */
-export const usbSwitchWanted = (s: TgdStatus | null) => !!s?.installed && !s.ram && !!s.usb?.enabled && !s.usb.active;
+/** The mode is on and not in use: not entered, or entered with tg-usbd stopped (by an
+ *  uninstall; a reinstall without a restart finds it so). */
+const usbIdle = (u: TgdStatus["usb"]) => !!u && u.enabled && (!u.active || u.daemon === false);
+
+/** Real install, goggles reachable, the mode enabled and not in use: the USB switch applies. */
+export const usbSwitchWanted = (s: TgdStatus | null) => !!s?.installed && !s.ram && usbIdle(s.usb);
 
 /** `enterUsbMode` when `usbSwitchWanted` (any start of the mods from a host goes through this, in
  * `tg` and the web app, before the session starts: nothing to kill then); else `dev` unchanged. */
@@ -173,7 +177,7 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
   // when tgd itself changes: the running tgd stays until the next start.
   // The USB switch (below) ends sessions started from the shell, so with it the session is
   // stopped here, as for any install that cannot switch in place.
-  const wantUsb = !ram && !!opts.usbSwitch && (before?.usb ? before.usb.enabled && !before.usb.active : true);
+  const wantUsb = !ram && !!opts.usbSwitch && (before?.usb ? usbIdle(before.usb) : true);
   const switching = before?.session.running && !wantUsb ? await canSwitch(dev, before, plan, ram, log) : false;
   // otherwise stop it now, not after the upload: the stock UI this brings back settles meanwhile
   if (before?.session.running && !switching) {
@@ -197,7 +201,7 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
   // enters it here: the new files are in place (boot.rc, tg-usbd) and no session runs yet
   if (wantUsb) {
     const u = (await status(dev).catch(() => null))?.usb;
-    if (u && u.enabled && !u.active) {
+    if (usbIdle(u)) {
       dev = await enterUsbMode(dev, {
         log, healthTimeoutMs: opts.healthTimeoutMs,
         reconnect: opts.usbSwitch!.reconnect, release: opts.usbSwitch!.release,
@@ -225,11 +229,35 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
   opts.step?.("finish");
   if (isHealthy(after)) {
     if (previous && !ram) {
-      await retrying(dev, () => tgdOk(dev, "finalize"), 4, log);
-      // tgd keeps a version while a program from it still runs (tg-usbd outlives installs)
-      const left = await status(dev).catch(() => null);
-      log(left?.other_versions.includes(previous)
-        ? `kept the previous version ${previous} until the next install (a program from it still runs)`
+      // a refusal is final and said once; only a lost connection is worth another try
+      const finalize = async () => {
+        const refusal: { e?: TgdRefused } = {};
+        const done = await retrying(dev, async () => {
+          try { return await tgdOk(dev, "finalize"); } catch (e) {
+            if (!(e instanceof TgdRefused)) throw e;
+            refusal.e = e;
+            return null;
+          }
+        }, 4, log);
+        if (refusal.e) throw refusal.e;
+        // a tgd with `trash` but without `left` names no entries: then the previous version counts as kept
+        if (Array.isArray(done?.left)) return (done.left as string[]).includes(previous);
+        if (done?.trash !== undefined) return Number(done.trash) > 0;
+        // one from before the trash moves nothing aside: the dir is still listed, or gone
+        legacy = true;
+        return !!(await status(dev))?.other_versions.includes(previous);
+      };
+      let legacy = false;
+      let kept = await finalize();
+      if (kept && !legacy) {
+        // the old session's last processes may still have been exiting: one more look
+        await sleep(device.limits.finalize_retry_ms);
+        kept = await finalize();
+      }
+      log(kept
+        ? legacy
+          ? `kept the previous version ${previous} (this tgd predates the trash and leaves it in place)`
+          : `moved the previous version ${previous} into the trash, inert (a program of it still runs); the next install, finalize or uninstall removes it`
         : `removed the previous version ${previous}`);
     }
     log(`${plan.dir} is running and healthy`);

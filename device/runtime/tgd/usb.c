@@ -70,6 +70,12 @@ int usb_mode_active(void) {
     return tgc_read(p, udc, sizeof udc) > 0 && udc[0] != '\n';
 }
 
+int usb_daemon_running(void) {
+    char st[32] = "";
+    plat_service_state(TG_INIT_USBD_SERVICE, st, sizeof st);
+    return !strcmp(st, "running");
+}
+
 /* Has init parsed boot.rc? A boot start did (ctl.loadrc); a host session may not have. The rc
  * answers a ping; the FunctionFS directory shows an rc from before the ping existed. */
 static int rc_loaded(void) {
@@ -138,8 +144,10 @@ static void enter_detached(void) {
     /* child: detach once more so the supervisor never has to reap it */
     if (fork() != 0) _exit(0);
     /* it may run for ~15 s: hold none of the session's files, above all not its lock (flock
-     * locks are shared across fork), or the next start in that time finds a session running */
-    for (int fd = 3; fd < 1024; fd++) close(fd);
+     * locks are shared across fork), or the next start in that time finds a session running.
+     * The version lock stays: this process still runs the session's tgd binary. */
+    for (int fd = 3; fd < 1024; fd++)
+        if (fd != tgd_version_fd) close(fd);
     int null = open("/dev/null", O_RDWR | O_CLOEXEC);
     if (null >= 0) { dup2(null, 0); dup2(null, 1); dup2(null, 2); if (null > 2) close(null); }
     enter();
@@ -161,6 +169,8 @@ void usb_mode_start(void) {
  * to run under init: `sys.usb.config=none` makes init stop adbd and kill everything in its
  * cgroup, setsid children of an ADB shell included, which would leave USB unbound. */
 static int cmd_usb_enter(void) {
+    char v[128];
+    if (tgc_self_version(v, sizeof v) == 0) tgc_version_hold(v, 0);   /* held until exit */
     tgc_log('I', "usb", "switching in 3000 ms (init service)");
     tgc_sleep_ms(3000);
     enter();
@@ -172,8 +182,16 @@ static int cmd_usb_enter(void) {
  * (never in this process or a child: see cmd_usb_enter) and answers first. */
 static int cmd_usb_switch(void) {
     if (!usb_mode_enabled()) return tgd_fail("the USB mode is off (tgd usb on)");
-    if (usb_mode_active()) {
+    if (usb_mode_active() && usb_daemon_running()) {
         printf("{\"ok\":true,\"switching\":false,\"active\":true}\n");
+        return 0;
+    }
+    if (usb_mode_active()) {
+        /* bound, but uninstall stopped tg-usbd: a new one rebinds the gadget (rebind_after_restart
+         * in usbd.c), which drops ADB for a moment like a switch */
+        tgc_log('I', "usb", "USB mode active without tg-usbd: starting it");
+        if (plat_service(TG_INIT_USBD_SERVICE, 1) < 0) return tgd_fail("cannot start tg-usbd");
+        printf("{\"ok\":true,\"switching\":true,\"active\":true}\n");
         return 0;
     }
     tgc_log('I', "usb", "USB mode requested by the host");

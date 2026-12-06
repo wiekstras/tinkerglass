@@ -8,8 +8,9 @@
  *   tgd log [-n N]            the ring log
  *   tgd commit <stage> [--ram]  install the staged version (atomic swap); --ram:
  *                             into a tmpfs over /vendor/tinkerglass (until reboot)
- *   tgd finalize              delete the previous version (after a healthy start)
+ *   tgd finalize              drop the previous version (after a healthy start)
  *   tgd rollback              swap back to the previous version
+ *   tgd resume <fd>           a session handing itself over to this tgd (switch; internal)
  *   tgd uninstall [--purge]   remove everything we installed
  *   tgd leave-ram             end a RAM try now (as a restart would)
  *   tgd arm | disarm          boot start on/off (plants/removes the /cache trigger)
@@ -22,6 +23,7 @@
  * Every command prints one JSON object on stdout. SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include <dirent.h>
+#include <limits.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -37,6 +39,7 @@
 
 #include "tgd.h"
 #include "boot.h"
+#include "remote.h"
 
 int tgd_fail(const char *fmt, ...) {
     char msg[512];
@@ -203,7 +206,7 @@ static int cmd_status(void) {
             }
         closedir(d);
     }
-    printf("]");
+    printf("],\"trash\":%d", tgd_trash_count());
 
     P(p, TG_PATH_BOOT_RC);
     printf(",\"boot_start_installed\":%s", tgc_exists(p) ? "true" : "false");
@@ -214,7 +217,8 @@ static int cmd_status(void) {
     printf(",\"disabled\":%s", tgc_exists(p) ? "true" : "false");
     PJ(p, TG_PATH_STATE, TG_FILE_ATTEMPTS);
     printf(",\"attempts\":%ld,\"attempts_max\":%d", tgc_read_long(p, 0), TG_LIMIT_BOOT_ATTEMPTS_MAX);
-    printf(",\"usb\":{\"enabled\":%s,\"active\":%s}", usb_mode_enabled() ? "true" : "false", usb_mode_active() ? "true" : "false");
+    printf(",\"usb\":{\"enabled\":%s,\"active\":%s,\"daemon\":%s}", usb_mode_enabled() ? "true" : "false",
+           usb_mode_active() ? "true" : "false", usb_daemon_running() ? "true" : "false");
 
     char b_now[300], b_inst[300];
     tgd_build_id(b_now, sizeof b_now);
@@ -446,7 +450,7 @@ static int cmd_power(const char *what) {
 static void usage(void) {
     fputs("usage: tgd boot|start [--detach]|stop|status|log [-n N]|commit <stage> [--ram]|\n"
           "           finalize|rollback|uninstall [--purge]|leave-ram|arm|disarm|safe on|off|usb [on|off]|\n"
-          "           power reboot|off|config get|set <mod> [key=value ...]|journal <text>|version\n",
+          "           power reboot|off|config get|set <mod> [key=value ...]|journal <text>|remote status|serve|off|pair|revoke|version\n",
           stderr);
 }
 
@@ -458,8 +462,14 @@ int main(int argc, char **argv) {
     int has = 0;
     for (int i = 2; i < argc; i++) has |= !strcmp(argv[i], "--detach") ? 1 : !strcmp(argv[i], "--purge") ? 4 : !strcmp(argv[i], "--ram") ? 8 : 0;
 
-    if (!strcmp(c, "boot")) return cmd_session(1, 0);
-    if (!strcmp(c, "start")) return cmd_session(0, has & 1);
+    if (!strcmp(c, "boot")) return cmd_session(1, 0, -1);
+    if (!strcmp(c, "start")) return cmd_session(0, has & 1, -1);
+    if (!strcmp(c, "resume") && argc >= 3) {
+        char *end;
+        long fd = strtol(argv[2], &end, 10);
+        if (*end || end == argv[2] || fd < 3 || fd > INT_MAX) return tgd_fail("resume: bad descriptor %s", argv[2]);
+        return cmd_session(0, 0, (int)fd);
+    }
     if (!strcmp(c, "stop")) return cmd_stop();
     if (!strcmp(c, "status")) return cmd_status();
     if (!strcmp(c, "log")) {
@@ -472,8 +482,8 @@ int main(int argc, char **argv) {
         return cmd_commit(argv[2], has & 8);
     }
     if (!strcmp(c, "finalize")) return cmd_finalize();
-    if (!strcmp(c, "rollback")) return cmd_rollback();
-    if (!strcmp(c, "uninstall")) return cmd_uninstall(has & 4);
+    if (!strcmp(c, "rollback")) return cmd_rollback(argv);
+    if (!strcmp(c, "uninstall")) return cmd_uninstall(has & 4, argv);
     if (!strcmp(c, "leave-ram")) return cmd_leave_ram();
     if (!strcmp(c, "arm")) return cmd_arm(1);
     if (!strcmp(c, "disarm")) return cmd_arm(0);
@@ -481,6 +491,7 @@ int main(int argc, char **argv) {
     if (!strcmp(c, "usb")) return cmd_usb(argc >= 3 ? argv[2] : NULL);
     if (!strcmp(c, "power")) return cmd_power(argc >= 3 ? argv[2] : NULL);
     if (!strcmp(c, "config")) return cmd_config(argc, argv);
+    if (!strcmp(c, "remote")) return cmd_remote(argc, argv);
     if (!strcmp(c, "journal") && argc >= 3) {
         char msg[400] = "";
         for (int i = 2; i < argc; i++) {

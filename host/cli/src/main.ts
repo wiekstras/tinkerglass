@@ -5,6 +5,7 @@
 import { build } from "./build.ts";
 import "./commands.ts";
 import "./devtest.ts";
+import "./remote.ts";
 import { generateProto, generateProtoTs } from "./genproto.ts";
 import { alias, commands, DEV, register, ROOT, twoWord, type Args, type Out } from "./registry.ts";
 import "./web.ts";
@@ -73,7 +74,7 @@ function wrap(text: string, width: number): string[] {
 function help(out: Out) {
   const lines = [
     "tg — tinkerglass CLI (Node >= 24). Add --json to any command for machine output.",
-    "Device commands use the system adb; --serial=S picks a device.",
+    "Device commands use the system adb (--serial=S picks a device), or the network with --host=<address[:port]> (or TG_HOST) after tg remote pair.",
     "",
   ];
   const listed = Object.entries(commands).filter(([, c]) => !c.hidden);

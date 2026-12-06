@@ -1,17 +1,18 @@
 // End-to-end install flow against fake goggles (host tgd + fake dji_glasses).
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../testing.ts";
 import { fileURLToPath } from "node:url";
-import { buildHostTgd, fakeEnv, makeFakeRoot } from "../../../device/runtime/tgd/test/hostbuild.ts";
+import { buildHolder, buildHostTgd, fakeEnv, makeFakeRoot } from "../../../device/runtime/tgd/test/hostbuild.ts";
 import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } from "../src/bundle.ts";
 import { firmwareInfo } from "../src/contract.ts";
-import { status } from "../src/tgd.ts";
-import { install, reloadSession, setBootMode, startSession, uninstall } from "../src/install.ts";
-import { isRunning, sessionView } from "../src/session.ts";
+import { status, type TgdStatus } from "../src/tgd.ts";
+import { install, reloadSession, setBootMode, startSession, uninstall, usbSwitchWanted } from "../src/install.ts";
+import { isRunning, kv, sessionView } from "../src/session.ts";
 import { validateManifest } from "../src/manifest.ts";
 import { FakeGoggles } from "./fake.ts";
 import { connected } from "../src/selinux.ts";
@@ -21,8 +22,9 @@ const { after, before, test } = linuxC;
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const TMP = mkdtempSync(join(tmpdir(), "install-"));
 const TGD = join(TMP, "tgd");
+const HOLDER = join(TMP, "holder");
 const roots: string[] = [];
-before(() => buildHostTgd(REPO, TGD));
+before(() => { buildHostTgd(REPO, TGD); buildHolder(HOLDER); });
 after(() => {
   for (const r of roots) spawnSync(TGD, ["stop"], { env: fakeEnv(r) });
   rmSync(TMP, { recursive: true, force: true });
@@ -108,7 +110,7 @@ test("SELinux: switched once, when the connection opens; no operation probes or 
   assert.ok(!dev.commands.slice(n).some((c) => /getenforce|devmem/.test(c)), "operations assume permissive");
 });
 
-test("update: previous version removed after the new one is healthy; config kept", async () => {
+test("update: the previous version is gone once the new one is healthy; config kept", async () => {
   const dev = await goggles();
   await install(dev, await bundle("0.1.0"), { mods: ["background"], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
   writeFileSync(join(dev.root, "data/vendor/tinkerglass/config/background.conf"), "enabled=0\n");
@@ -116,8 +118,98 @@ test("update: previous version removed after the new one is healthy; config kept
   assert.equal(res.ok, true, res.error);
   const s = await status(dev);
   assert.equal(s?.version, "0.2.0");
-  assert.deepEqual(s?.other_versions, []);
+  assert.deepEqual([s?.other_versions, s?.trash, s?.vendor_ro], [[], 0, true]);
+  assert.deepEqual(readdirSync(join(dev.root, "vendor/tinkerglass")).filter((n) => n.startsWith(".")), []);
   assert.equal(readFileSync(join(dev.root, "data/vendor/tinkerglass/config/background.conf"), "utf8"), "enabled=0\n");
+});
+
+test("update: a finalize that leaves the previous version in the trash is tried once more", async () => {
+  const dev = await goggles();
+  const first = await install(dev, await bundle("0.1.0"), { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
+  // a program of the first version that lets go only after the install's first finalize
+  const holder = spawn(HOLDER, [join(dev.root, "data/vendor/tinkerglass/run/versions", first.plan.dir)], { stdio: "ignore" });
+  const sh = dev.sh.bind(dev);
+  let finalizes = 0;
+  dev.sh = async (cmd) => {
+    const r = await sh(cmd);
+    if (/ finalize/.test(cmd) && ++finalizes === 1) { holder.kill("SIGKILL"); await once(holder, "exit"); }
+    return r;
+  };
+  const lines: string[] = [];
+  const res = await install(dev, await bundle("0.2.0"), { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: (l) => lines.push(l) });
+  assert.equal(res.ok, true, res.error);
+  assert.equal(finalizes, 2);
+  assert.ok(lines.includes(`removed the previous version ${first.plan.dir}`), lines.join("\n"));
+  assert.deepEqual([(await status(dev))?.trash, readdirSync(join(dev.root, "vendor/tinkerglass")).filter((n) => n.startsWith("."))], [0, []]);
+});
+
+test("update: a finalize answer lost on the way is asked again; a refusal is not", async () => {
+  for (const lost of [true, false]) {
+    const dev = await goggles();
+    await install(dev, await bundle("0.1.0"), { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
+    const sh = dev.sh.bind(dev);
+    let finalizes = 0;
+    dev.sh = async (cmd) => {
+      if (/ finalize/.test(cmd) && ++finalizes === 1)
+        return lost ? { out: "", code: 255 } : { out: '{"ok":false,"error":"/vendor is NOT read-only"}\n', code: 1 };
+      return sh(cmd);
+    };
+    const run = install(dev, await bundle("0.2.0"), { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
+    if (lost) {
+      assert.equal((await run).ok, true);
+      assert.equal(finalizes, 2);
+    } else {
+      await assert.rejects(run, /NOT read-only/);
+      assert.equal(finalizes, 1);
+    }
+  }
+});
+
+test("update: a tgd from before the trash that leaves the previous version is not reported as removing it", async () => {
+  for (const [kept, expected] of [[true, /kept the previous version/], [false, /removed the previous version/]] as const) {
+    const dev = await goggles();
+    const first = await install(dev, await bundle("0.1.0"), { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
+    const sh = dev.sh.bind(dev);
+    let finalizes = 0;
+    dev.sh = async (cmd) => {
+      if (/ finalize/.test(cmd)) {
+        finalizes++;
+        if (!kept) await sh(cmd);   // the dir really goes
+        return { out: `{"ok":true,"kept":"x"}\n`, code: 0 };   // as before `left` and `trash`
+      }
+      return sh(cmd);
+    };
+    const lines: string[] = [];
+    const res = await install(dev, await bundle("0.2.0"), { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: (l) => lines.push(l) });
+    assert.equal(res.ok, true, res.error);
+    assert.equal(finalizes, 1);
+    assert.ok(lines.some((l) => expected.test(l) && l.includes(first.plan.dir)), lines.join("\n"));
+  }
+});
+
+test("update: only the previous version staying in the trash makes the install look again; another entry does not", async () => {
+  const dev = await goggles();
+  await install(dev, await bundle("0.1.0"), { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
+  // an older entry a program of it still holds: it stays, and is not what this install dropped
+  const old = "v0.0.1-deadbeef";
+  const entry = join(dev.root, "vendor/tinkerglass", `.trash-00000000-0-${old}`);
+  mkdirSync(entry, { recursive: true });
+  writeFileSync(join(entry, "handover"), "1\n");
+  const lock = join(dev.root, "data/vendor/tinkerglass/run/versions", old);
+  mkdirSync(dirname(lock), { recursive: true });
+  const holder = spawn(HOLDER, [lock], { stdio: "ignore" });
+  try {
+    for (let i = 0; i < 100 && !existsSync(lock); i++) await new Promise((r) => setTimeout(r, 50));
+    const lines: string[] = [];
+    const res = await install(dev, await bundle("0.2.0"), { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: (l) => lines.push(l) });
+    assert.equal(res.ok, true, res.error);
+    assert.equal(dev.commands.filter((c) => / finalize/.test(c)).length, 1, "no second finalize for an entry that is not the previous version");
+    assert.ok(lines.some((l) => /^removed the previous version /.test(l)), lines.join("\n"));
+    assert.equal((await status(dev))?.trash, 1);
+  } finally {
+    holder.kill("SIGKILL");
+    await once(holder, "exit");
+  }
 });
 
 test("an update switches the running session to the new version, without the stock UI in between", async () => {
@@ -137,7 +229,9 @@ test("an update switches the running session to the new version, without the sto
   const s = await status(dev);
   assert.equal(s?.version, "0.2.0");
   assert.ok(sessionView(s).ui !== before, "a new UI");
-  assert.deepEqual(s?.other_versions, [], "the previous version is removed after the new one is healthy");
+  assert.equal(readlinkSync(`/proc/${kv(s?.session.info ?? null).tgd}/exe`), join(dev.root, "vendor/tinkerglass", res.plan.dir, "bin/tgd"),
+    "the session's tgd handed over to the new version's");
+  assert.deepEqual([s?.other_versions, s?.trash], [[], 0], "nothing runs from the previous version: it is gone");
 });
 
 test("an update that never gets healthy is rolled back", async () => {
@@ -149,6 +243,9 @@ test("an update that never gets healthy is rolled back", async () => {
   assert.equal(res.ok, false);
   assert.equal(res.rolledBack, true);
   assert.equal(readlinkSync(join(dev.root, "vendor/tinkerglass/current")), first.plan.dir);
+  assert.deepEqual(readdirSync(join(dev.root, "vendor/tinkerglass")).filter((n) => n.startsWith(".") || n === res.plan.dir), [],
+    "the failed version is deleted: rollback ran from a copy outside /vendor and nothing runs from it");
+  assert.deepEqual(readdirSync(join(dev.root, "data/vendor/tinkerglass/run")).filter((n) => n.startsWith("tgd.")), [], "the copy deleted itself");
   assert.match(readFileSync(join(dev.root, "data/vendor/tinkerglass/state/last_crash"), "utf8"), /not healthy/);
 });
 
@@ -160,6 +257,34 @@ test("uninstall keeps settings, removes /vendor files", async () => {
   assert.ok(!existsSync(join(dev.root, "vendor/tinkerglass")));
   assert.ok(existsSync(join(dev.root, "data/vendor/tinkerglass/config/background.conf")));
   assert.equal(await status(dev), null);
+});
+
+test("uninstall refuses while a program holds a version: it names the holder and removes nothing", async () => {
+  const dev = await goggles();
+  const first = await install(dev, await bundle("0.1.0"), { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
+  const lock = join(dev.root, "data/vendor/tinkerglass/run/versions", first.plan.dir);
+  const holder = spawn(HOLDER, [lock], { stdio: "ignore" });
+  try {
+    for (let i = 0; i < 100 && !existsSync(lock); i++) await new Promise((r) => setTimeout(r, 50));
+    await assert.rejects(uninstall(dev, true, quiet), new RegExp(`uninstall refused, nothing was removed: .*pid ${holder.pid} \\(holder, ${first.plan.dir}\\)`));
+    const s = await status(dev);
+    assert.deepEqual([s?.installed, s?.dir, s?.vendor_ro], [true, first.plan.dir, true]);
+  } finally {
+    holder.kill("SIGKILL");
+    await once(holder, "exit");
+  }
+  await uninstall(dev, true, quiet);
+  assert.ok(!existsSync(join(dev.root, "vendor/tinkerglass")));
+  assert.ok(!existsSync(join(dev.root, "data/vendor/tinkerglass")), "purged: no version locks left either");
+});
+
+test("the USB switch applies when the mode is off the gadget, or on it without tg-usbd (after an uninstall)", () => {
+  const s = (usb: TgdStatus["usb"]) => ({ installed: true, ram: false, usb }) as TgdStatus;
+  assert.equal(usbSwitchWanted(s({ enabled: true, active: false })), true);
+  assert.equal(usbSwitchWanted(s({ enabled: true, active: true, daemon: true })), false);
+  assert.equal(usbSwitchWanted(s({ enabled: true, active: true, daemon: false })), true);
+  assert.equal(usbSwitchWanted(s({ enabled: true, active: true })), false, "a tgd that does not report tg-usbd");
+  assert.equal(usbSwitchWanted(s({ enabled: false, active: false })), false);
 });
 
 test("a firmware without a boot trigger installs the rc but does not arm", async () => {

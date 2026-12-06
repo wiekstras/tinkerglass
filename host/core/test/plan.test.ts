@@ -128,6 +128,12 @@ test("config text round trip", () => {
   assert.throws(() => validateManifest({ ...m, build: { preload: { src: ["a.c"], use: ["usbvideo"] } } }), /preload cannot use SDK libraries/);
 });
 
+test("a mod cannot take the id of the version locks' directory (run/versions)", () => {
+  const m = { schema: 2, name: "x", version: "1", summary: "s", build: { preload: { src: ["a.c"] } } };
+  assert.equal(validateManifest({ ...m, id: "versions2" }).id, "versions2");
+  assert.throws(() => validateManifest({ ...m, id: "versions" }), /id versions is reserved/);
+});
+
 test("live settings: validated, and only a change of a non-live key needs a reload", () => {
   const m = validateManifest({
     schema: 2, id: "xy", name: "x", version: "1", summary: "s", build: { preload: { src: ["a.c"] } },

@@ -27,7 +27,7 @@ A mod needs code inside the stock UI or a program (or both). Modules whose id st
 ```json
 {
   "schema": 2,
-  "id": "my_mod",                       // 2–32 chars, [a-z0-9_]; non-official mods: <owner>_<name>
+  "id": "my_mod",                       // 2–32 chars, [a-z0-9_]; non-official mods: <owner>_<name>; not "versions"
   "name": "My Mod",
   "version": "1.0.0",
   "summary": "One sentence for the install list.",

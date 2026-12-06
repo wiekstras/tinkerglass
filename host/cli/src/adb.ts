@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { FirmwareInfo } from "../../core/src/contract.ts";
 import { parseRc, shq, sleep, wrapRc, type Device, type ShellResult } from "../../core/src/device.ts";
 import { connected, stayedEnforcing } from "../../core/src/selinux.ts";
+import type { Transport } from "../../core/src/transport.ts";
 
 const ADB = process.env.ADB ?? "adb";
 
@@ -94,4 +95,19 @@ export async function connectDevice(serial?: string): Promise<AdbDevice> {
   await connected(dev);
   if (!dev.permissive) process.stderr.write(`warning: ${stayedEnforcing(dev.firmware)}\n`);
   return dev;
+}
+
+export class AdbTransport implements Transport {
+  readonly kind = "adb" as const;
+  readonly describe: string;
+  private readonly serial: string | undefined;
+
+  constructor(serial?: string) {
+    this.serial = serial;
+    this.describe = serial ? `adb ${serial}` : "adb";
+  }
+
+  connect(): Promise<AdbDevice> {
+    return connectDevice(this.serial);
+  }
 }

@@ -11,6 +11,10 @@ export interface TgdStatus {
   index_error?: string;
   mods?: { id: string; version: string; kind: "core" | "mod" }[];
   other_versions: string[];
+  /** versions moved aside by an install, finalize or rollback that a program may still run
+   * from; tgd deletes them once nothing does, at the next install, finalize, rollback or
+   * uninstall (never at boot). Absent from older tgd versions. */
+  trash?: number;
   boot_start_installed: boolean;
   /** the /cache trigger is planted for the next boot */
   boot_trigger: boolean;
@@ -29,30 +33,35 @@ export interface TgdStatus {
   /** first problem in the directory tree (read-only check), null when fine */
   tree: string | null;
   /** tinkerglass USB mode (own control 0, control 1 and video interfaces; ADB without DUML):
-   * enabled = the setting, applied at boot start; active = the goggles are in it now.
-   * Absent from older tgd versions. */
-  usb?: { enabled: boolean; active: boolean };
+   * enabled = the setting, applied at boot start; active = the goggles are in it now; daemon =
+   * tg-usbd runs (an uninstall stops it, the mode stays bound). Absent from older tgd versions
+   * (daemon: from tgd versions with the trash). */
+  usb?: { enabled: boolean; active: boolean; daemon?: boolean };
   /** the goggles' own battery, from the pack's MCU report (the log line dji_sys keeps);
    * null while no report was read, absent from older tgd versions. `temp_c10`: tenths of °C */
   battery?: { soc: number; charging: boolean; temp_c10: number } | null;
 }
 
-export type TgdResult = { ok: true; [k: string]: unknown } | { ok: false; error: string };
+/** transport: no answer or no JSON (a dropped connection): worth another try, unlike a refusal. */
+export type TgdResult = { ok: true; [k: string]: unknown } | { ok: false; error: string; transport?: true };
+
+/** tgd answered and refused: retrying the same command cannot change the answer. */
+export class TgdRefused extends Error {}
 
 export async function tgd(dev: Device, args: string, bin = TGD): Promise<TgdResult> {
   const r = await dev.sh(`${bin} ${args} 2>&1`);
   const line = r.out.trim().split("\n").filter((l) => l.startsWith("{")).pop();
-  if (!line) return { ok: false, error: `tgd ${args.split(" ")[0]}: no answer (${r.out.trim().slice(-200) || `exit ${r.code}`})` };
+  if (!line) return { ok: false, transport: true, error: `tgd ${args.split(" ")[0]}: no answer (${r.out.trim().slice(-200) || `exit ${r.code}`})` };
   try {
     return JSON.parse(line) as TgdResult;
   } catch {
-    return { ok: false, error: `tgd ${args.split(" ")[0]}: bad answer ${line.slice(0, 200)}` };
+    return { ok: false, transport: true, error: `tgd ${args.split(" ")[0]}: bad answer ${line.slice(0, 200)}` };
   }
 }
 
 export async function tgdOk(dev: Device, args: string, bin = TGD): Promise<Record<string, unknown>> {
   const r = await tgd(dev, args, bin);
-  if (!r.ok) throw new Error(r.error);
+  if (!r.ok) throw r.transport ? new Error(r.error) : new TgdRefused(r.error);
   return r;
 }
 

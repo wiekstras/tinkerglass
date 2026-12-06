@@ -438,14 +438,138 @@ static char *load_version(const idx_t *x, int *expected, tgd_cores *cores, char 
     return preload;
 }
 
-int cmd_session(int boot, int detach) {
+/* The version lock of the version this tgd binary runs from; not inherited. -1 if none. */
+int tgd_version_fd = -1;
+/* The lock of the version whose UI, cores and apps run now (inherited by them). It is the same
+ * descriptor as tgd_version_fd until a switch that keeps this tgd (the new version's tgd cannot
+ * take over): then the binary's version and the loaded one differ and both stay locked. */
+static int g_loaded_fd = -1;
+
+/* Hold the version lock of version dir `real` (inherited by the UI, the cores and whatever they
+ * start) and name that version in the session lock, which tells install.c what this session runs.
+ * Without the lock the session lock names nothing: then no trash counts as unused. */
+static int hold_version(const char *real, int lock) {
+    const char *name = strrchr(real, '/') ? strrchr(real, '/') + 1 : real;
+    int fd = tgc_version_hold(name, 1);
+    if (fd < 0) tgc_log('W', "tgd", "cannot hold the version lock of %s: %s", name, strerror(errno));
+    if (ftruncate(lock, 0) == 0 && fd >= 0) {
+        char line[TGC_PATH_MAX];
+        snprintf(line, sizeof line, "%s\n", name);
+        ssize_t w = pwrite(lock, line, strlen(line), 0);
+        (void)w;
+    }
+    return fd;
+}
+
+/* The session loads version dir `real`: lock it, let go of the lock of the one before unless
+ * this tgd binary still runs from that; then that lock is no longer the children's to inherit. */
+static void load_lock(const char *real, int lock) {
+    int fd = hold_version(real, lock);
+    if (g_loaded_fd >= 0 && g_loaded_fd != tgd_version_fd) close(g_loaded_fd);
+    else if (g_loaded_fd >= 0 && fd != g_loaded_fd) fcntl(g_loaded_fd, F_SETFD, FD_CLOEXEC);
+    g_loaded_fd = fd;
+}
+
+/* The first version of this process: the binary is that version's, or (a tgd started from
+ * another place) holds the lock of its own version separately. */
+static void hold_self(const char *real) {
+    char v[128];
+    const char *name = strrchr(real, '/') ? strrchr(real, '/') + 1 : real;
+    if (tgc_self_version(v, sizeof v) == 0 && strcmp(v, name)) tgd_version_fd = tgc_version_hold(v, 0);
+    else tgd_version_fd = g_loaded_fd;
+}
+
+static void release_versions(void) {
+    if (g_loaded_fd >= 0 && g_loaded_fd != tgd_version_fd) close(g_loaded_fd);
+    if (tgd_version_fd >= 0) close(tgd_version_fd);
+    g_loaded_fd = tgd_version_fd = -1;
+}
+
+/* Switch: run the new version's tgd in this process (same pid; the session lock, stdio and
+ * pending stop requests carry over), so nothing of the session runs from the old version any
+ * more. Returns only when that version's tgd cannot take over or does not run. */
+static void handover(const char *nreal, int lock) {
+    char bin[TGC_PATH_MAX], mark[16], fdarg[16], self[TGC_PATH_MAX], real_bin[PATH_MAX];
+    snprintf(bin, sizeof bin, "%s/%s", nreal, TG_FILE_HANDOVER);
+    if (tgc_read(bin, mark, sizeof mark) <= 0 || atoi(mark) < TGC_HANDOVER) {
+        tgc_log('I', "tgd", "the new version's tgd cannot take the session over; this one keeps running");
+        return;
+    }
+    snprintf(bin, sizeof bin, "%s/%s", nreal, TG_FILE_TGD);
+    ssize_t sl = readlink("/proc/self/exe", self, sizeof self - 1);
+    self[sl > 0 ? sl : 0] = 0;
+    if (sl > 0 && realpath(bin, real_bin) && !strcmp(real_bin, self)) return;   /* the same binary: nothing to hand over */
+    snprintf(fdarg, sizeof fdarg, "%d", lock);
+    sigset_t term, old;
+    sigemptyset(&term);
+    sigaddset(&term, SIGTERM);
+    sigaddset(&term, SIGINT);
+    sigprocmask(SIG_BLOCK, &term, &old);   /* pending until the new tgd has its handler */
+    if (g_term) {                          /* one that came before the block would be lost by the exec */
+        sigprocmask(SIG_SETMASK, &old, NULL);
+        return;
+    }
+    fcntl(lock, F_SETFD, 0);
+    if (g_loaded_fd >= 0) fcntl(g_loaded_fd, F_SETFD, FD_CLOEXEC);
+    fflush(stdout);
+    execl(bin, "tgd", "resume", fdarg, (char *)NULL);
+    tgc_log('W', "tgd", "cannot run %s: %s; this tgd keeps running", bin, strerror(errno));
+    fcntl(lock, F_SETFD, FD_CLOEXEC);
+    if (g_loaded_fd >= 0) fcntl(g_loaded_fd, F_SETFD, 0);
+    sigprocmask(SIG_SETMASK, &old, NULL);
+}
+
+/* resume >= 0: the session lock of a session that handed itself over to this tgd (handover). */
+int cmd_session(int boot, int detach, int resume) {
     const char *mode = boot ? "boot" : "start";
     char p[TGC_PATH_MAX], err[300];
+    idx_t x;
+    int lock = -1, armed = 0;
+    long boot_attempts = -1;   /* boot: the count before this attempt */
 
     if (detach && daemonize() < 0) return tgd_fail("cannot detach: %s", strerror(errno));
     signal(SIGTERM, on_term);
     signal(SIGINT, on_term);
     signal(SIGPIPE, SIG_IGN);
+    if (resume >= 0) {
+        sigset_t term;
+        sigemptyset(&term);
+        sigaddset(&term, SIGTERM);
+        sigaddset(&term, SIGINT);
+        sigprocmask(SIG_UNBLOCK, &term, NULL);
+        lock = resume;
+        /* any flock'd regular file would pass the flock below: it has to be run/session.lock itself,
+         * and a descriptor that is not leaves a running session alone */
+        struct stat fs, ls;
+        runf(p, sizeof p, "session.lock");
+        if (fstat(lock, &fs) < 0 || stat(p, &ls) < 0 || fs.st_dev != ls.st_dev || fs.st_ino != ls.st_ino) {
+            tgc_log('E', "tgd", "resume: %d is not run/session.lock", lock);
+            if (!tgc_session_running()) {   /* nobody holds it: the stopped modded UI is not coming back */
+                restore_stock("switch failed");
+                runf(p, sizeof p, TG_FILE_SESSION);
+                unlink(p);
+            }
+            return 1;
+        }
+        if (flock(lock, LOCK_EX | LOCK_NB) < 0) {
+            /* the old image already stopped the modded UI */
+            tgc_log('E', "tgd", "resume: %d is not the session lock", lock);
+            restore_stock("switch failed");
+            runf(p, sizeof p, TG_FILE_SESSION);
+            unlink(p);
+            return 1;
+        }
+        fcntl(lock, F_SETFD, FD_CLOEXEC);
+        if (tgd_load_current(&x, err, sizeof err) < 0) {
+            tgc_log('E', "tgd", "%s: switch: index: %s", mode, err);
+            restore_stock("switch failed");
+            runf(p, sizeof p, TG_FILE_SESSION);
+            unlink(p);
+            return 1;
+        }
+        if (tgd_tree_ensure(&x, err, sizeof err) != 0) tgc_log('W', "tgd", "%s: %s", mode, err);
+        goto resumed;
+    }
 
     /* Every early exit decides what the *next* boot finds: the trigger files
      * were consumed by this boot's upgrade_test, so "leave it" is not an
@@ -476,7 +600,7 @@ int cmd_session(int boot, int detach) {
         return 0;
     }
     statef(p, sizeof p, TG_FILE_ARMED);
-    int armed = tgc_exists(p);
+    armed = tgc_exists(p);
     if (boot && !armed) {
         boot_trigger_remove();
         return 0;
@@ -497,8 +621,6 @@ int cmd_session(int boot, int detach) {
             return 0;
         }
     }
-
-    idx_t x;
     if (tgd_load_current(&x, err, sizeof err) < 0) {
         tgc_log('E', "tgd", "%s: index: %s", mode, err);
         return boot ? 0 : tgd_fail("index: %s", err);
@@ -511,7 +633,7 @@ int cmd_session(int boot, int detach) {
         return boot ? 0 : tgd_fail("%s", err);
     }
     if (tr > 0) tgc_log('W', "tgd", "%s: %s", mode, err);
-    int lock = acquire_lock();
+    lock = acquire_lock();
     if (lock < 0) {
         idx_free(&x);
         if (boot) boot_trigger_ensure();    /* a manual session holds it, retry next boot */
@@ -524,7 +646,6 @@ int cmd_session(int boot, int detach) {
     runf(p, sizeof p, TG_FILE_POWER_REQ);
     unlink(p);
 
-    long boot_attempts = -1;   /* boot: the count before this attempt */
     if (boot) {
 
         char b_now[300], b_inst[300];
@@ -575,6 +696,7 @@ int cmd_session(int boot, int detach) {
     if (armed && !boot_trigger_present() && boot_trigger_plant() < 0)
         tgc_log('W', "tgd", "%s: boot trigger not planted; the next boot is the stock UI", mode);
 
+resumed:;
     char real[PATH_MAX];
     int expected = 0;
     tgd_cores cores;
@@ -582,6 +704,13 @@ int cmd_session(int boot, int detach) {
     idx_free(&x);
     if (!preload) {
         tgc_log('E', "tgd", "%s: cannot resolve %s", mode, TG_PATH_CURRENT);
+        if (resume >= 0) {
+            restore_stock("switch failed");
+            runf(p, sizeof p, TG_FILE_SESSION);
+            unlink(p);
+            close(lock);
+            return 1;
+        }
         return boot ? 0 : tgd_fail("cannot resolve current version");
     }
     /* every boot gate has passed: permissive from here, or no session */
@@ -594,29 +723,37 @@ int cmd_session(int boot, int detach) {
         close(lock);
         return 0;
     }
+    load_lock(real, lock);
+    hold_self(real);
 
-    if (!detach && !boot) {
+    if (!detach && !boot && resume < 0) {
         /* foreground start from a shell: report before blocking */
         printf("{\"ok\":true,\"started\":true}\n");
         fflush(stdout);
     }
 
-    clear_run();
-    tgc_log('I', "tgd", "%s: starting dji_glasses with %d module(s)", mode, expected);
-    if (stop_stock()) {
-        /* stopped before anything was taken over: the stock UI simply stays */
-        runf(p, sizeof p, TG_FILE_STOP_REQ);
-        unlink(p);
-        tgc_log('I', "tgd", "%s: stop requested before the stock UI was stopped; it stays", mode);
-        if (boot && boot_attempts >= 0) {
-            statef(p, sizeof p, TG_FILE_ATTEMPTS);
-            tgc_write_long(p, boot_attempts);    /* nothing ran: not an attempt */
-            set_last_boot("stopped before the start");
+    if (resume >= 0) {
+        clear_child_files();
+        tgc_log('I', "tgd", "%s: switched to %s (%d module(s))", mode, strrchr(real, '/') + 1, expected);
+    } else {
+        clear_run();
+        tgc_log('I', "tgd", "%s: starting dji_glasses with %d module(s)", mode, expected);
+        if (stop_stock()) {
+            /* stopped before anything was taken over: the stock UI simply stays */
+            runf(p, sizeof p, TG_FILE_STOP_REQ);
+            unlink(p);
+            tgc_log('I', "tgd", "%s: stop requested before the stock UI was stopped; it stays", mode);
+            if (boot && boot_attempts >= 0) {
+                statef(p, sizeof p, TG_FILE_ATTEMPTS);
+                tgc_write_long(p, boot_attempts);    /* nothing ran: not an attempt */
+                set_last_boot("stopped before the start");
+            }
+            if (boot && !g_term) usb_mode_start();   /* the USB mode does not depend on the mods */
+            free(preload);
+            release_versions();
+            close(lock);
+            return 0;
         }
-        if (boot && !g_term) usb_mode_start();   /* the USB mode does not depend on the mods */
-        free(preload);
-        close(lock);
-        return 0;
     }
 
     pid_t self = getpid();
@@ -681,7 +818,7 @@ int cmd_session(int boot, int detach) {
         }
         /* switch (a host installed a new version while this session ran): the new version's
          * UI, hub and apps, without the stock UI in between, so no stock UI has to settle
-         * first. tgd itself stays this one until the next start. */
+         * first; tgd itself hands over to the new version's tgd (handover). */
         runf(p, sizeof p, TG_FILE_SWITCH_REQ);
         if (tgc_exists(p)) {
             unlink(p);
@@ -718,6 +855,9 @@ int cmd_session(int boot, int detach) {
                 boot = 0;
                 mode = "start";
             }
+            if (!g_term) handover(nreal, lock);
+            /* this tgd keeps running: its binary stays the old version's, so it keeps that lock */
+            load_lock(nreal, lock);
             free(preload);
             preload = npre;
             expected = nexp;
@@ -812,6 +952,7 @@ int cmd_session(int boot, int detach) {
     free(preload);
     runf(p, sizeof p, TG_FILE_SESSION);
     unlink(p);
+    release_versions();   /* first: a stopped session holds no version */
     close(lock);
     return rc;
 }

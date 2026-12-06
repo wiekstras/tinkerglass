@@ -4,12 +4,12 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
-import { buildHostTgd, FAKE_HUB, FAKE_LINK, fakeEnv, fakeMem, makeFakeRoot, MEM_A, MEM_B } from "./hostbuild.ts";
+import { buildHolder, buildHostTgd, FAKE_HUB, FAKE_LINK, fakeEnv, fakeMem, makeFakeRoot, MEM_A, MEM_B } from "./hostbuild.ts";
 
 const { after, before, describe, test } = linuxC;
 
@@ -35,7 +35,7 @@ interface Root {
 
 const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
 
-interface StageFile { path: string; data: string; mode?: string; label?: string }
+interface StageFile { path: string; data: string | Buffer; mode?: string; label?: string }
 
 /** Write a stage dir and return its device path. */
 function stage(r: Root, opts: { version?: string; rc?: boolean; extra?: string[]; files?: StageFile[]; corrupt?: string; hub?: string; link?: string } = {}) {
@@ -217,7 +217,7 @@ describe("commit", () => {
     assert.deepEqual(readdirSync(join(r.dir, "vendor/etc/init")), []);
   });
 
-  test("usb switch: refused while the mode is off, a no-op when it is active", () => {
+  test("usb switch: refused while the mode is off, a no-op when it is active; starts a stopped tg-usbd", () => {
     const r = makeRoot();
     mkdirSync(join(r.dir, "data/vendor/tinkerglass/state"), { recursive: true });
     assert.equal(tgd(r, "usb", "off").enabled, false);
@@ -230,8 +230,15 @@ describe("commit", () => {
     const udc = join(r.dir, "sys/kernel/config/usb_gadget/g1/UDC");
     mkdirSync(dirname(udc), { recursive: true });
     writeFileSync(udc, "musb-hdrc.0\n");
+    writeFileSync(join(r.dir, "props/init.svc.tinkerglass_usbd"), "running");
     const on = tgd(r, "usb", "switch");
     assert.deepEqual([on.ok, on.switching, on.active], [true, false, true]);
+    // an uninstall stopped tg-usbd and the mode stayed bound: a reinstall gets it running again
+    writeFileSync(join(r.dir, "props/init.svc.tinkerglass_usbd"), "stopped");
+    assert.deepEqual(tgd(r, "status").usb, { enabled: true, active: true, daemon: false });
+    const again = tgd(r, "usb", "switch");
+    assert.deepEqual([again.ok, again.switching], [true, true]);
+    assert.match(ctl(r), /ctl\.start tinkerglass_usbd\n$/);
   });
 
   test("arm needs the boot rc installed", () => {
@@ -297,6 +304,485 @@ describe("commit", () => {
     assert.ok(vendorRo(r));
     tgd(r, "uninstall", "--purge");
     assert.ok(!existsSync(join(r.dir, "data/vendor/tinkerglass")));
+  });
+
+  // ext4 refuses the read-only remount while a deleted file of /vendor is still mapped or open
+  // (the host build's remount checks /proc the same way). Pruned versions are renamed into the
+  // trash instead and deleted only once nothing holds their version lock.
+  const vroot = (r: Root) => join(r.dir, "vendor/tinkerglass");
+  const currentDir = (r: Root) => readlinkSync(join(vroot(r), "current"));
+  const trash = (r: Root) => existsSync(vroot(r)) ? readdirSync(vroot(r)).filter((n) => n.startsWith(".trash-")) : [];
+  const lockOf = (r: Root, v: string) => join(r.dir, "data/vendor/tinkerglass/run/versions", v);
+  const tgdLog = (r: Root) => read(r, "data/vendor/tinkerglass/log/tinkerglass.log");
+
+  let holderBin = "", holderSo = "";
+  /** A process that runs `rel` of version dir `v` with `lib/holder.so` of it preloaded (mapped),
+   *  holding the lock file `lock` (shared) when given, as a program of ours holds its version;
+   *  for `ms` when given, else until killed. */
+  async function runFrom(r: Root, v: string, rel: string, lock?: string, ms?: number): Promise<ChildProcess> {
+    if (!holderBin) {
+      holderBin = join(BIN_DIR, "holder");
+      holderSo = join(BIN_DIR, "holder.so");
+      buildHolder(holderBin);
+      const cc = spawnSync("cc", ["-shared", "-fPIC", "-x", "c", "-o", holderSo, "-"], { input: "int tg_holder;\n" });
+      assert.equal(cc.status, 0, String(cc.stderr));
+    }
+    const p = join(vroot(r), v, rel), so = join(vroot(r), v, "lib/holder.so");
+    for (const [from, to] of [[holderBin, p], [holderSo, so]]) {
+      mkdirSync(dirname(to), { recursive: true });
+      rmSync(to, { force: true });
+      copyFileSync(from, to);
+      chmodSync(to, 0o755);
+    }
+    const args = lock ? (ms ? [lock, String(ms)] : [lock]) : [];
+    const c = spawn(p, args, { stdio: "ignore", env: { ...process.env, LD_PRELOAD: so } });
+    await until(() => {
+      try {
+        return readFileSync(`/proc/${c.pid}/maps`, "utf8").includes(so) &&
+          (!lock || readdirSync(`/proc/${c.pid}/fd`).some((fd) => { try { return readlinkSync(`/proc/${c.pid}/fd/${fd}`) === lock; } catch { return false; } }));
+      } catch { return false; }
+    });
+    return c;
+  }
+  const stopChild = async (c: ChildProcess) => { c.kill("SIGKILL"); await exited(c); };
+
+  test("a pruned version a program still runs from waits in the trash, /vendor goes read-only; it goes once the program ends", async () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    const v1 = currentDir(r);
+    const c = await runFrom(r, v1, "bin/tg-usbd", lockOf(r, v1));
+    try {
+      tgd(r, "commit", stage(r, { version: "0.2.0" }));
+      const res = tgd(r, "commit", stage(r, { version: "0.3.0" }));
+      assert.equal(res.ok, true, JSON.stringify(res));
+      assert.equal(res.trash, 1);
+      assert.ok(!existsSync(join(vroot(r), v1)));
+      assert.equal(trash(r).length, 1);
+      assert.ok(trash(r)[0].endsWith(`-${v1}`));
+      assert.ok(vendorRo(r), "nothing in use was unlinked: the remount went through");
+      const fin = tgd(r, "finalize");
+      assert.deepEqual([fin.ok, fin.trash], [true, 1]);
+      assert.match(tgdLog(r), new RegExp(`kept ${v1} in the trash \\(a program of it still holds \\S+/run/versions/${v1}\\)`));
+      const s = tgd(r, "status");
+      assert.equal(s.trash, 1);
+      assert.deepEqual(s.other_versions, [], "finalize dropped the previous version too; the trash is no other version");
+      assert.ok(vendorRo(r));
+    } finally {
+      await stopChild(c);
+    }
+    assert.deepEqual([tgd(r, "finalize").trash, trash(r)], [0, []]);
+    assert.ok(!existsSync(lockOf(r, v1)), "its lock file goes with it");
+    assert.ok(vendorRo(r));
+  });
+
+  test("a prune waits for the old version's programs with /vendor read-only, and goes on once they let go", async () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    const v1 = currentDir(r);
+    tgd(r, "commit", stage(r, { version: "0.2.0" }));
+    const c = await runFrom(r, v1, "bin/tg-usbd", lockOf(r, v1));
+    const lines = () => remounts(r).split("\n").filter(Boolean);
+    const before = lines().length;
+    const env = { ...r.env, TG_TEST_TRASH_WAIT_MS: "60000" };
+    const commit = spawn(TGD, ["commit", stage(r, { version: "0.3.0" })], { env, stdio: ["ignore", "pipe", "ignore"] });
+    let out = "";
+    commit.stdout!.on("data", (d) => { out += d; });
+    // the window that moves v1 into the trash is closed; the commit now waits for the lock
+    await until(() => lines().length - before >= 2);
+    assert.deepEqual(lines().slice(before), ["/vendor rw", "/vendor ro"]);
+    assert.equal(trash(r).length, 1);
+    assert.equal(commit.exitCode, null, "still waiting for the lock");
+    assert.ok(vendorRo(r), "/vendor stays read-only during the wait");
+    await stopChild(c);
+    await exited(commit);
+    assert.match(out, /"trash":0/, "removed once the lock was free");
+    assert.deepEqual(lines().slice(before), ["/vendor rw", "/vendor ro", "/vendor rw", "/vendor ro"], "a second window only for the deletion");
+    assert.deepEqual(trash(r), []);
+  });
+
+  test("the wait for a lock is bounded: what is still held stays in the trash", async () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    const v1 = currentDir(r);
+    tgd(r, "commit", stage(r, { version: "0.2.0" }));
+    const c = await runFrom(r, v1, "bin/tg-usbd", lockOf(r, v1));
+    try {
+      const res = spawnSync(TGD, ["commit", stage(r, { version: "0.3.0" })], { env: { ...r.env, TG_TEST_TRASH_WAIT_MS: "300" }, encoding: "utf8" });
+      assert.match(res.stdout, /"trash":1/);
+      assert.ok(vendorRo(r));
+    } finally {
+      await stopChild(c);
+    }
+  });
+
+  test("/vendor is not remounted when nothing can be dropped or deleted", async () => {
+    const r = makeRoot();
+    r.env.TG_TEST_TRASH_WAIT_MS = "100";
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    const v1 = currentDir(r);
+    const c = await runFrom(r, v1, "bin/tg-usbd", lockOf(r, v1));
+    try {
+      tgd(r, "commit", stage(r, { version: "0.2.0" }));
+      tgd(r, "commit", stage(r, { version: "0.3.0" }));
+      tgd(r, "finalize");   // v2 goes; v1 is held and stays
+      rmSync(join(r.dir, "mounts/remount.log"), { force: true });
+      const res = spawnSync(TGD, ["finalize"], { env: { ...r.env, TG_TEST_TRASH_WAIT_MS: "100" }, encoding: "utf8" });
+      assert.match(res.stdout, /"trash":1,"left":\["v/);
+      assert.equal(remounts(r), "", "nothing to drop, nothing to delete: no read-write window");
+    } finally {
+      await stopChild(c);
+    }
+  });
+
+  test("finalize names the entries that stay", async () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    const v1 = currentDir(r);
+    const c = await runFrom(r, v1, "bin/tg-usbd", lockOf(r, v1));
+    try {
+      tgd(r, "commit", stage(r, { version: "0.2.0" }));
+      const fin = spawnSync(TGD, ["finalize"], { env: { ...r.env, TG_TEST_TRASH_WAIT_MS: "100" }, encoding: "utf8" });
+      assert.deepEqual(JSON.parse(fin.stdout.trim()).left, [v1]);
+    } finally {
+      await stopChild(c);
+    }
+    assert.deepEqual(tgd(r, "finalize").left, []);
+  });
+
+  test("a finalize whose deletion remount fails still names the entry that stays", async () => {
+    const r = makeRoot();
+    r.env.TG_TEST_TRASH_WAIT_MS = "100";
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    const v1 = currentDir(r);
+    const c = await runFrom(r, v1, "bin/tg-usbd", lockOf(r, v1));
+    try {
+      tgd(r, "commit", stage(r, { version: "0.2.0" }));
+      tgd(r, "commit", stage(r, { version: "0.3.0" }));
+      assert.deepEqual(tgd(r, "finalize").left, [v1], "the previous version went, the held one stays");
+    } finally {
+      await stopChild(c);
+    }
+    const fin = JSON.parse(spawnSync(TGD, ["finalize"], { env: { ...r.env, TG_TEST_REMOUNT_FAIL: "1" }, encoding: "utf8" }).stdout.trim());
+    assert.deepEqual([fin.ok, fin.trash, fin.left], [true, 1, [v1]], "free now, but not deleted: the host must not hear it is gone");
+    assert.ok(vendorRo(r));
+  });
+
+  test("a version with nothing running is pruned by the commit that follows", () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    const v1 = currentDir(r);
+    tgd(r, "commit", stage(r, { version: "0.2.0" }));
+    tgd(r, "commit", stage(r, { version: "0.3.0" }));
+    assert.ok(!existsSync(join(vroot(r), v1)));
+    assert.deepEqual(trash(r), []);
+  });
+
+  test("a session's version stays in the trash while its UI runs, also after tgd itself died", async () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    const v1 = currentDir(r);
+    const c = session(r, "start");
+    await until(() => read(r, "ui.log").includes("start"));
+    const ui = Number(/start pid=(\d+)/.exec(read(r, "ui.log"))![1]);
+    assert.equal(read(r, "data/vendor/tinkerglass/run/session.lock"), `${v1}\n`, "the session names its version");
+    tgd(r, "commit", stage(r, { version: "0.2.0" }));
+    tgd(r, "commit", stage(r, { version: "0.3.0" }));
+    assert.equal(trash(r).length, 1);
+    await stopChild(c);                        // tgd gone, its UI (with the inherited lock) not
+    assert.equal(tgd(r, "finalize").trash, 1, "the orphaned UI still holds the version");
+    process.kill(ui, "SIGKILL");
+    await until(() => tgd(r, "finalize").trash === 0);
+    assert.deepEqual(trash(r), []);
+    assert.ok(vendorRo(r));
+  });
+
+  test("a switch hands the session to the new version's tgd (same process), so the old version goes at once", async () => {
+    const r = makeRoot();
+    const files = (v: string): StageFile[] => [
+      { path: "bin/tgd", data: readFileSync(TGD), mode: "0755", label: "exec" },
+      { path: "lib/loader.so", data: "loader", label: "lib" },
+      { path: "core/display.so", data: "display", label: "lib" },
+      { path: "mods/demo/demo.so", data: "demo " + v, label: "lib" },
+      { path: "menu", data: "", label: "file" },
+    ];
+    tgd(r, "commit", stage(r, { version: "0.1.0", files: files("1"), rc: false }));
+    const v1 = currentDir(r);
+    const c = session(r, "start");
+    try {
+      await until(() => read(r, "ui.log").includes("start"));
+      tgd(r, "commit", stage(r, { version: "0.2.0", files: files("2"), rc: false }));
+      const v2 = currentDir(r);
+      writeFileSync(join(r.dir, "data/vendor/tinkerglass/run/switch.req"), "switch\n");
+      await until(() => /switched to v0\.2\.0/.test(tgdLog(r)));
+      assert.equal(readlinkSync(`/proc/${c.pid}/exe`), join(vroot(r), v2, "bin/tgd"), "the same pid runs the new tgd");
+      assert.equal(read(r, "data/vendor/tinkerglass/run/session.lock"), `${v2}\n`);
+      assert.ok(!/starting the stock UI/.test(tgdLog(r)), "no stock UI in between");
+      await until(() => (read(r, "ui.log").match(/start pid=/g) ?? []).length === 2);
+      const res = tgd(r, "commit", stage(r, { version: "0.3.0", files: files("3"), rc: false }));
+      assert.deepEqual([res.ok, res.trash], [true, 0]);
+      assert.ok(!existsSync(join(vroot(r), v1)), "nothing of the session runs from the first version");
+      assert.ok(vendorRo(r));
+      assert.equal(tgd(r, "stop").ok, true);
+      assert.equal(await exited(c), 0);
+      assert.match(ctl(r), /ctl\.start dji_glasses\n$/, "the stock UI is back after the handed-over session stops");
+    } finally {
+      c.kill("SIGKILL");
+    }
+  });
+
+  const oldTrash = (r: Root) => {
+    const old = join(vroot(r), ".trash-00000000-0-v0.0.1-deadbeef");
+    mkdirSync(join(old, "bin"), { recursive: true });
+    writeFileSync(join(old, "bin/tgd"), "old");
+    return old;
+  };
+
+  test("a boot never touches the trash or remounts /vendor, whether it starts the session or ends at a gate", async () => {
+    const gates: [string, (r: Root) => void][] = [
+      ["session started", () => {}],
+      ["firmware build changed", (r) => writeFileSync(join(r.dir, "props/ro.build.display.id"), "new-build")],
+      ["bypass key", (r) => { r.env.TG_TEST_KEY_HELD = "158"; }],
+      ["attempt ladder", (r) => writeFileSync(join(r.dir, "data/vendor/tinkerglass/state/attempts"), "2")],
+    ];
+    for (const [name, set] of gates) {
+      const r = makeRoot();
+      installArmed(r);
+      const old = oldTrash(r);
+      set(r);
+      rmSync(join(r.dir, "mounts/remount.log"), { force: true });
+      const c = session(r, "boot");
+      if (name === "session started") {
+        await until(() => read(r, "ui.log").includes("start"));
+        assert.equal(tgd(r, "stop").ok, true);
+      }
+      await exited(c);
+      if (name !== "session started") assert.equal(ctl(r), "", name);
+      assert.ok(existsSync(old), `${name}: the trash stays`);
+      assert.equal(remounts(r), "", `${name}: /vendor never remounted`);
+    }
+  });
+
+  test("a switch that keeps this tgd (the new one does not run) holds the version of its binary and the loaded one only", async () => {
+    const r = makeRoot();
+    r.env.TG_TEST_TRASH_WAIT_MS = "200";
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    const v1 = currentDir(r);
+    const c = session(r, "start");
+    const uiStarts = () => (read(r, "ui.log").match(/start pid=/g) ?? []).length;
+    const switchTo = async (version: string, n: number) => {
+      tgd(r, "commit", stage(r, { version }));
+      writeFileSync(join(r.dir, "data/vendor/tinkerglass/run/switch.req"), "switch\n");
+      await until(() => uiStarts() === n);
+    };
+    try {
+      await until(() => uiStarts() === 1);
+      await switchTo("0.2.0", 2);
+      const v2 = currentDir(r);
+      assert.match(tgdLog(r), /cannot run \S+\/bin\/tgd/);
+      const ui = Number([...read(r, "ui.log").matchAll(/start pid=(\d+)/g)].pop()![1]);
+      const held = readdirSync(`/proc/${ui}/fd`).map((fd) => { try { return readlinkSync(`/proc/${ui}/fd/${fd}`); } catch { return ""; } });
+      assert.ok(held.includes(lockOf(r, v2)), "the new UI holds the loaded version");
+      const fdOf = readdirSync(`/proc/${ui}/fd`).filter((fd) => { try { return readlinkSync(`/proc/${ui}/fd/${fd}`) === lockOf(r, v2); } catch { return false; } });
+      assert.ok(fdOf.length === 1 && Number(fdOf[0]) >= 10, `the inherited lock stays clear of the helper fds 3 and 4 (fd ${fdOf})`);
+      assert.ok(!held.includes(lockOf(r, v1)), "and not the version of tgd's binary, which is tgd's own");
+      await switchTo("0.3.0", 3);
+      const res = tgd(r, "commit", stage(r, { version: "0.4.0" }));
+      assert.equal(res.ok, true);
+      assert.ok(!existsSync(join(vroot(r), v2)), "the intermediate version was let go of and is gone, not kept in the trash");
+      assert.equal(trash(r).length, 1);
+      assert.ok(trash(r)[0].endsWith(`-${v1}`), "the first version is the binary's: it stays");
+    } finally {
+      tgd(r, "stop");
+      await exited(c);
+    }
+  });
+
+  test("resume refuses what is no session lock descriptor; a bad one brings the stock UI back", () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r));
+    for (const arg of ["x", "-1", "2", "7x"]) {
+      const p = spawnSync(TGD, ["resume", arg], { env: r.env, encoding: "utf8" });
+      assert.notEqual(p.status, 0, arg);
+      assert.match(p.stdout, /bad descriptor/, arg);
+    }
+    assert.equal(ctl(r), "", "no session stuff for a refused argument");
+    const p = spawnSync(TGD, ["resume", "9"], { env: r.env, encoding: "utf8" });
+    assert.equal(p.status, 1);
+    assert.match(ctl(r), /ctl\.start dji_glasses\n$/, "the old image had stopped the modded UI");
+  });
+
+  test("resume leaves a running session alone when the descriptor is not its lock", async () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r));
+    const v1 = currentDir(r);
+    const session = join(r.dir, "data/vendor/tinkerglass/run/session.lock");
+    const c = await runFrom(r, v1, "bin/tg-usbd", session);
+    const other = join(r.dir, "unrelated");
+    writeFileSync(other, "");
+    const fd = openSync(other, "r");
+    try {
+      const p = spawnSync(TGD, ["resume", "9"], { env: r.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe", "ignore", "ignore", "ignore", "ignore", "ignore", "ignore", fd] });
+      assert.equal(p.status, 1);
+      assert.match(tgdLog(r), /resume: 9 is not run\/session\.lock/);
+      assert.equal(ctl(r), "", "the running session keeps its UI");
+      assert.ok(existsSync(session));
+    } finally {
+      closeSync(fd);
+      await stopChild(c);
+    }
+  });
+
+  test("finalize names every entry that stays, however many", () => {
+    const r = makeRoot();
+    const bootId = join(r.dir, "proc/sys/kernel/random/boot_id");
+    mkdirSync(dirname(bootId), { recursive: true });
+    writeFileSync(bootId, "aaaaaaaa-1111-2222-3333-444444444444\n");
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    const names = Array.from({ length: 40 }, (_, i) => `v${String(i).padStart(2, "0")}-${"x".repeat(50)}`);
+    for (const n of names) mkdirSync(join(vroot(r), `.trash-aaaaaaaa-0-${n}`));   // no version locks: they stay
+    const fin = tgd(r, "finalize");
+    assert.deepEqual((fin.left as string[]).slice().sort(), names);
+  });
+
+  test("a version that cannot be moved into the trash fails the finalize", () => {
+    const r = makeRoot();
+    const bootId = join(r.dir, "proc/sys/kernel/random/boot_id");
+    mkdirSync(dirname(bootId), { recursive: true });
+    writeFileSync(bootId, "aaaaaaaa-1111-2222-3333-444444444444\n");
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    mkdirSync(join(vroot(r), "vstale"));
+    for (let k = 0; k < 100; k++) mkdirSync(join(vroot(r), `.trash-aaaaaaaa-${k}-vstale`));   // every trash name taken
+    const fin = tgd(r, "finalize");
+    assert.equal(fin.ok, false);
+    assert.match(String(fin.error), /cannot move vstale into the trash/);
+    assert.ok(existsSync(join(vroot(r), "vstale")));
+  });
+
+  test("a finalize with nothing to drop still brings /vendor back to read-only", () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r));
+    writeFileSync(join(r.dir, "mounts/vendor.rw"), "rw");   // an earlier failed remount left it writable
+    const bad = spawnSync(TGD, ["finalize"], { env: { ...r.env, TG_TEST_REMOUNT_FAIL: "1" }, encoding: "utf8" });
+    assert.match(bad.stdout, /NOT read-only/);
+    assert.equal(tgd(r, "finalize").ok, true);
+    assert.ok(vendorRo(r));
+  });
+
+  test("a version from before version locks stays in this boot's trash, and goes after a reboot", () => {
+    const r = makeRoot();
+    const bootId = join(r.dir, "proc/sys/kernel/random/boot_id");
+    mkdirSync(dirname(bootId), { recursive: true });
+    writeFileSync(bootId, "aaaaaaaa-1111-2222-3333-444444444444\n");
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    const v1 = currentDir(r);
+    rmSync(join(vroot(r), v1, "handover"));     // as an older tgd installed it
+    tgd(r, "commit", stage(r, { version: "0.2.0" }));
+    tgd(r, "commit", stage(r, { version: "0.3.0" }));
+    assert.deepEqual(trash(r), [`.trash-aaaaaaaa-0-${v1}`]);
+    assert.equal(tgd(r, "finalize").trash, 1);
+    assert.match(tgdLog(r), /predates version locks/);
+    writeFileSync(bootId, "bbbbbbbb-1111-2222-3333-444444444444\n");
+    assert.equal(tgd(r, "finalize").trash, 0, "nothing of an earlier boot runs");
+    assert.deepEqual(trash(r), []);
+  });
+
+  test("a session or tg-usbd that does not name its version keeps this boot's trash", async () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    tgd(r, "commit", stage(r, { version: "0.2.0" }));
+    // a session of an older tgd: it holds the session lock and names nothing
+    const c = await runFrom(r, currentDir(r), "bin/tg-usbd", join(r.dir, "data/vendor/tinkerglass/run/session.lock"));
+    try {
+      assert.equal(tgd(r, "commit", stage(r, { version: "0.3.0" })).trash, 1);
+      assert.match(tgdLog(r), /a session of unknown version runs/);
+    } finally {
+      await stopChild(c);
+    }
+    writeFileSync(join(r.dir, "props/init.svc.tinkerglass_usbd"), "running");   // and no usbd.lock
+    assert.equal(tgd(r, "finalize").trash, 2, "the previous version joins it");
+    assert.match(tgdLog(r), /tg-usbd of unknown version runs/);
+    writeFileSync(join(r.dir, "props/init.svc.tinkerglass_usbd"), "stopped");
+    assert.equal(tgd(r, "finalize").trash, 0);
+  });
+
+  test("uninstall refuses while a program holds a version: it names the program, removes nothing, starts tg-usbd again", async () => {
+    const r = makeRoot();
+    r.env.TG_TEST_TRASH_WAIT_MS = "300";
+    installArmed(r);
+    writeFileSync(join(r.dir, "props/init.svc.tinkerglass_usbd"), "running");
+    const v1 = currentDir(r);
+    const c = await runFrom(r, v1, "bin/tg-usbd", lockOf(r, v1));
+    try {
+      const before = readdirSync(vroot(r)).sort();
+      rmSync(join(r.dir, "mounts/remount.log"), { force: true });
+      const res = tgd(r, "uninstall");
+      assert.equal(res.ok, false);
+      assert.match(String(res.error), new RegExp(`uninstall refused, nothing was removed: .*pid ${c.pid} \\(tg-usbd, ${v1}\\)`));
+      assert.deepEqual(readdirSync(vroot(r)).sort(), before, "current, the version and the boot rc stay");
+      assert.equal(triggerPresent(r), true, "the next boot still starts it");
+      assert.ok(existsSync(lockOf(r, v1)));
+      assert.match(ctl(r), /ctl\.stop tinkerglass_usbd\nctl\.start tinkerglass_usbd\n$/);
+      assert.equal(remounts(r), "", "/vendor was never read-write");
+    } finally {
+      await stopChild(c);
+    }
+    const res = tgd(r, "uninstall");
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.ok(!existsSync(vroot(r)));
+    assert.ok(!existsSync(join(r.dir, "data/vendor/tinkerglass/run")), "no version locks left");
+    assert.ok(vendorRo(r));
+  });
+
+  test("uninstall names a program of a trashed version that holds no lock (one from before version locks)", async () => {
+    const r = makeRoot();
+    r.env.TG_TEST_TRASH_WAIT_MS = "300";
+    installArmed(r);
+    const old = oldTrash(r);
+    const c = await runFrom(r, ".trash-00000000-0-v0.0.1-deadbeef", "bin/tg-usbd");
+    try {
+      const res = tgd(r, "uninstall");
+      assert.match(String(res.error), new RegExp(`uninstall refused, nothing was removed: .*pid ${c.pid} \\(tg-usbd, v0\\.0\\.1-deadbeef\\)`));
+      assert.ok(existsSync(old) && existsSync(join(vroot(r), "current")));
+    } finally {
+      await stopChild(c);
+    }
+    assert.equal(tgd(r, "uninstall").ok, true);
+    assert.ok(!existsSync(vroot(r)));
+  });
+
+  test("uninstall leaves nothing: a version that waited in the trash goes, and so do the version locks", async () => {
+    const r = makeRoot();
+    r.env.TG_TEST_TRASH_WAIT_MS = "100";
+    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    const v1 = currentDir(r);
+    const c = await runFrom(r, v1, "bin/tg-usbd", lockOf(r, v1));
+    try {
+      tgd(r, "commit", stage(r, { version: "0.2.0" }));
+      tgd(r, "commit", stage(r, { version: "0.3.0" }));
+      assert.equal(trash(r).length, 1);
+    } finally {
+      await stopChild(c);
+    }
+    const res = tgd(r, "uninstall");
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.ok(!existsSync(vroot(r)));
+    assert.ok(!existsSync(join(r.dir, "data/vendor/tinkerglass/run")));
+    assert.ok(vendorRo(r));
+  });
+
+  test("when /vendor will not go read-only the error names the deleted file that pins it", async () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r));
+    const c = await runFrom(r, currentDir(r), "bin/tg-usbd");
+    try {
+      rmSync(join(vroot(r), currentDir(r), "bin/tg-usbd"));   // what no tgd path does any more
+      const res = tgd(r, "commit", stage(r, { version: "0.2.0" }));
+      assert.equal(res.ok, false);
+      assert.match(String(res.error), /NOT read-only: Device or resource busy/);
+      assert.match(String(res.error), new RegExp(`pid ${c.pid} \\S+/bin/tg-usbd`));
+    } finally {
+      await stopChild(c);
+    }
   });
 });
 

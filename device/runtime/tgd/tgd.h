@@ -69,18 +69,25 @@ void cores_term_link(tgd_cores *s);  /* the link only: before the menu's apps ar
 void cores_finish(tgd_cores *s);  /* wait, kill what is left, run the IMU stopper if needed (bounded) */
 int cores_is_core(const char *base);  /* a core process' binary name (not an app of the menu) */
 
-int cmd_session(int boot, int detach);
+/* resume: the session lock fd of a session handing over to this tgd (`tgd resume <fd>`), else -1 */
+int cmd_session(int boot, int detach, int resume);
 /* selinux.c: 0 when the kernel is permissive now, -1 (logged) otherwise */
 int selinux_boot_permissive(void);
+/* The version lock of the version this tgd binary runs from (not inherited by children), -1 if
+ * none (session.c). */
+extern int tgd_version_fd;
 int cmd_commit(const char *stage, int ram);
 int cmd_finalize(void);
-int cmd_rollback(void);
-int cmd_uninstall(int purge);
+int cmd_rollback(char **argv);
+int cmd_uninstall(int purge, char **argv);
+/* How many entries the trash of dropped versions holds (install.c). */
+int tgd_trash_count(void);
 int cmd_leave_ram(void);
 /* usb.c: the tinkerglass USB mode */
 void usb_mode_start(void);   /* boot sessions: enter the mode if enabled; never blocks */
 int usb_mode_enabled(void);  /* the setting (on unless state/usb_mode says off) */
 int usb_mode_active(void);   /* the gadget is bound in the mode now */
+int usb_daemon_running(void);  /* tg-usbd's init service runs (uninstall stops it) */
 int cmd_usb(const char *arg);  /* tgd usb [on|off] */
 
 #endif

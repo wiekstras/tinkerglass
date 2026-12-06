@@ -17,7 +17,7 @@ export class FakeGoggles implements Device {
   switchable = true;
   /** the mode at each `runcon` (the switch into the boot domain is denied under enforcing) */
   readonly runconModes: string[] = [];
-  constructor(readonly root: string) {}
+  constructor(readonly root: string, private readonly remote?: Device) {}
 
   /** /vendor/x, /data/x, /system/x → <root>/vendor/x … (not /proc, /sys, /dev). */
   map(cmd: string): string {
@@ -49,6 +49,7 @@ export class FakeGoggles implements Device {
     // /vendor remounts (natartos removal) are simulated; tgd has its own (TG_HOST)
     if (/^mount -o remount,r[ow] \/vendor$/.test(cmd)) return { out: "", code: 0 };
     if (cmd === "grep ' /vendor ' /proc/mounts") return { out: "/dev/block/x /vendor ext4 ro,seclabel 0 0\n", code: 0 };
+    if (this.remote) return this.remote.sh(this.map(cmd));
     const r = spawnSync("sh", ["-c", this.map(cmd)], { env: fakeEnv(this.root), encoding: "utf8", timeout: 30000 });
     return { out: (r.stdout ?? "") + (r.stderr ?? ""), code: r.status ?? -1 };
   }
@@ -56,11 +57,13 @@ export class FakeGoggles implements Device {
   async push(path: string, data: Uint8Array, mode = 0o644): Promise<void> {
     const p = this.root + path;
     mkdirSync(dirname(p), { recursive: true });
+    if (this.remote) return this.remote.push(path, data, mode);
     writeFileSync(p, data);
     chmodSync(p, mode);
   }
 
   async pull(path: string): Promise<Uint8Array> {
+    if (this.remote) return this.remote.pull(path);
     return new Uint8Array(readFileSync(this.root + path));
   }
 }

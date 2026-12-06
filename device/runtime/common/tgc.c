@@ -174,6 +174,45 @@ int tgc_copy_file(const char *src, const char *dst, mode_t mode) {
     return rc;
 }
 
+/* The file is unlinked by whoever deletes the version (while holding it exclusively): a lock
+ * taken on an inode that is no longer at the path is taken again. */
+int tgc_version_hold(const char *dir, int inherit) {
+    char p[TGC_PATH_MAX];
+    tgc_join(p, sizeof p, TG_PATH_VERSIONS, dir);
+    for (int i = 0; i < TG_LIMIT_VERSION_HOLD_TRIES; i++) {
+        int fd = open(p, O_RDONLY | O_CREAT | O_CLOEXEC, 0644);
+        if (fd < 0) return -1;
+        struct stat a, b;
+        if (flock(fd, LOCK_SH) == 0 && fstat(fd, &a) == 0 && stat(p, &b) == 0 && a.st_ino == b.st_ino &&
+            a.st_dev == b.st_dev) {
+            if (!inherit) return fd;
+            /* above the fds 3 and 4 that helpers are given (hub/imu.c); a dup is not close-on-exec */
+            int high = fcntl(fd, F_DUPFD, TGC_INHERIT_FD_MIN);
+            close(fd);
+            return high;
+        }
+        close(fd);
+    }
+    errno = ESTALE;
+    return -1;
+}
+
+int tgc_self_version(char *out, size_t n) {
+    char exe[TGC_PATH_MAX];
+    ssize_t r = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    if (r <= 0) return -1;
+    exe[r] = 0;
+    for (int up = 0; up < 2; up++) {
+        char *s = strrchr(exe, '/');
+        if (!s) return -1;
+        *s = 0;
+    }
+    const char *dir = strrchr(exe, '/');
+    if (!dir || dir[1] != 'v') return -1;
+    snprintf(out, n, "%s", dir + 1);
+    return 0;
+}
+
 int tgc_session_running(void) {
     char p[TGC_PATH_MAX];
     tgc_join(p, sizeof p, TG_PATH_RUN, "session.lock");
