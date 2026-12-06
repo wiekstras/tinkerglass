@@ -2,8 +2,7 @@
 // decoder, jpeg.ts; the web app shows the same files), the choice from the settings (choice.h) and the
 // settings schema.
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { hostC } from "../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
@@ -12,11 +11,12 @@ import { validateManifest } from "../../../host/core/src/manifest.ts";
 import { settingsText } from "../../../host/core/src/plan.ts";
 import { buildDriver } from "./driver.ts";
 import { decodeJpeg, type Jpeg } from "./jpeg.ts";
+import { tmpDir } from "../../../host/leftovers.ts";
 
 const { after, before, test } = hostC;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const TMP = mkdtempSync(join(tmpdir(), "background-"));
+const TMP = tmpDir("background-");
 let run: ReturnType<typeof buildDriver>;
 before(() => { run = buildDriver(TMP); });
 after(() => rmSync(TMP, { recursive: true, force: true }));

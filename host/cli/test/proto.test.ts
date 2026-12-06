@@ -1,14 +1,14 @@
 // protobuf schemas (the PC Display bridge, the control link): the committed nanopb code belongs to the committed schema.
 import assert from "node:assert/strict";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CONTROL, PROTO, PROTO_GENERATED, PROTO_OPTIONS, PROTO_OUT, SCHEMAS, generatedFiles, generateProtoTs, protoHash, protoStatus } from "../src/genproto.ts";
+import { tmpDir } from "../../leftovers.ts";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const TMP = mkdtempSync(join(tmpdir(), "proto-"));
+const TMP = tmpDir("proto-");
 after(() => rmSync(TMP, { recursive: true, force: true }));
 
 /** A copy of just the files protoStatus looks at. */

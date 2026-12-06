@@ -3,18 +3,18 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
 import { settingsText } from "../../../../host/core/src/plan.ts";
 import { validateManifest, type Manifest } from "../../../../host/core/src/manifest.ts";
 import type { BundleMod } from "../../../../host/core/src/bundle.ts";
+import { tmpDir } from "../../../../host/leftovers.ts";
 
 const { after, before, test } = linuxC;
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
-const TMP = mkdtempSync(join(tmpdir(), "settings-"));
+const TMP = tmpDir("settings-");
 const BIN = join(TMP, "tinkerglass_settings");
 
 before(() => {

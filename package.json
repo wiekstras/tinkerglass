@@ -15,7 +15,7 @@
   "packageManager": "pnpm@12.23.0",
   "scripts": {
     "tg": "node host/cli/src/main.ts",
-    "test": "tsx --test \"host/**/*.test.ts\" \"device/**/*.test.ts\" \"mods/**/*.test.ts\"",
+    "test": "tsx --test --test-force-exit \"host/**/*.test.ts\" \"device/**/*.test.ts\" \"mods/**/*.test.ts\"",
     "typecheck": "tsc -p tsconfig.json"
   },
   "devDependencies": {

@@ -5,17 +5,17 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
 import { buildHostTgd, buildHostHub, fakeEnv, makeFakeRoot } from "../../../runtime/tgd/test/hostbuild.ts";
+import { tmpDir } from "../../../../host/leftovers.ts";
 
 const { after, before, describe, test } = linuxC;
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
-const BIN = mkdtempSync(join(tmpdir(), "hub-bin-"));
+const BIN = tmpDir("hub-bin-");
 const HUB = join(BIN, "tinkerglass_hub");
 const CLIENT = join(BIN, "client");
 const TGD = join(BIN, "tgd");
@@ -35,7 +35,7 @@ after(() => {
 interface Root { dir: string; env: NodeJS.ProcessEnv }
 
 function makeRoot(env: NodeJS.ProcessEnv = {}): Root {
-  const dir = mkdtempSync(join(tmpdir(), "hub-"));
+  const dir = tmpDir("hub-");
   for (const d of ["run/hub", "log"]) mkdirSync(join(dir, "data/vendor/tinkerglass", d), { recursive: true });
   const run = join(dir, "data/vendor/tinkerglass/run");
   assert.ok(join(run, "hub/hub.sock").length < 108, "socket path fits sun_path");
@@ -318,7 +318,7 @@ describe("hub: -Z (recovery stopper)", () => {
 describe("hub under tgd", () => {
   /** an install with the real (host) hub, committed by the real (host) tgd */
   function install(): Root {
-    const dir = mkdtempSync(join(tmpdir(), "hub-tgd-"));
+    const dir = tmpDir("hub-tgd-");
     makeFakeRoot(dir);
     const st = join(dir, "data/vendor/tinkerglass/stage");
     const files: [string, Buffer, string, string][] = [

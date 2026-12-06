@@ -2,19 +2,19 @@
 // device/core/hub/mcu_fake.c) and a TCP client standing in for the PC.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { createServer, Socket } from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
 import { buildHostHub } from "../../../device/runtime/tgd/test/hostbuild.ts";
 import { CONTROL, RecordReader, decode, encode } from "../web/wire.ts";
+import { tmpDir } from "../../../host/leftovers.ts";
 
 const { after, before, test } = linuxC;
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const BIN = mkdtempSync(join(tmpdir(), "pcd-ht-"));
+const BIN = tmpDir("pcd-ht-");
 const HUB = join(BIN, "tinkerglass_hub");
 const BRIDGE = join(BIN, "pcdisplay_bridge_host");
 const procs: ChildProcess[] = [];
@@ -36,8 +36,9 @@ async function until(f: () => boolean, ms = 6000, what = "condition") {
 }
 
 function makeRoot() {
-  const dir = mkdtempSync(join(tmpdir(), "pcd-"));
+  const dir = tmpDir("pcd-");
   for (const d of ["run/hub", "run/pcdisplay", "log"]) mkdirSync(join(dir, "data/vendor/tinkerglass", d), { recursive: true });
+  assert.ok(join(dir, "data/vendor/tinkerglass/run/hub/hub.sock").length < 108, "socket path fits sun_path");
   // the installed hub, where `pcdisplay_bridge -Z` looks for it
   mkdirSync(join(dir, "vendor/tinkerglass/current/core/bin"), { recursive: true });
   symlinkSync(HUB, join(dir, "vendor/tinkerglass/current/core/bin/tinkerglass_hub"));

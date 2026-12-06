@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../testing.ts";
 import { fileURLToPath } from "node:url";
@@ -10,11 +9,12 @@ import { buildHostTgd } from "../../../device/runtime/tgd/test/hostbuild.ts";
 import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } from "../src/bundle.ts";
 import { validateManifest, configText, hiddenSettings, needsReload, parseConfig, type Manifest } from "../src/manifest.ts";
 import { compareVersions, defaultSelection, makePlan, menuText, resolveSelection, updateFor } from "../src/plan.ts";
+import { tmpDir } from "../../leftovers.ts";
 
 const { after, before, test } = linuxC;
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const TMP = mkdtempSync(join(tmpdir(), "plan-"));
+const TMP = tmpDir("plan-");
 const TGD = join(TMP, "tgd");
 before(() => buildHostTgd(REPO, TGD));
 after(() => rmSync(TMP, { recursive: true, force: true }));

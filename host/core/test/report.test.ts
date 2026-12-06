@@ -1,18 +1,18 @@
 // The support report: every log, whole, whatever the page shows.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../testing.ts";
 import { fileURLToPath } from "node:url";
 import { buildHostTgd, makeFakeRoot } from "../../../device/runtime/tgd/test/hostbuild.ts";
 import { collectReport } from "../src/report.ts";
 import { FakeGoggles } from "./fake.ts";
+import { tmpDir } from "../../leftovers.ts";
 
 const { after, before, test } = linuxC;
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const TMP = mkdtempSync(join(tmpdir(), "report-"));
+const TMP = tmpDir("report-");
 before(() => {
   const root = join(TMP, "root");
   makeFakeRoot(root);

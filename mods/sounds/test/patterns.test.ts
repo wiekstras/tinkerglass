@@ -2,17 +2,17 @@
 // and that every pattern stays within what the piezo and DJI's player handle well.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { hostC } from "../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
 import { validateManifest } from "../../../host/core/src/manifest.ts";
+import { tmpDir } from "../../../host/leftovers.ts";
 
 const { after, before, test } = hostC;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const TMP = mkdtempSync(join(tmpdir(), "sounds-"));
+const TMP = tmpDir("sounds-");
 const BIN = join(TMP, "patterns");
 before(() => {
   execFileSync("cc", ["-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-o", BIN, resolve(HERE, "patterns_driver.c"), "-lm"]);

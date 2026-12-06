@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { containerRuntime } from "../src/devtest.ts";
+import { tmpDir } from "../../leftovers.ts";
 
 test("container detection checks the engine version for podman", { skip: process.platform === "win32" }, () => {
-  const dir = mkdtempSync(join(tmpdir(), "tg-container-test-"));
+  const dir = tmpDir("tg-container-test-");
   const path = process.env.PATH;
   try {
     const podman = join(dir, "podman");

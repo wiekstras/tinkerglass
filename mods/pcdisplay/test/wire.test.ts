@@ -2,16 +2,16 @@
 // build, null decoder: every access unit counts as shown).
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { createServer, Socket } from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CAP, CODEC, CONFIGURE, CONTROL, EP_VERSION, RecordReader, decode, encode, type Incoming } from "../web/wire.ts";
+import { tmpDir } from "../../../host/leftovers.ts";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const TMP = mkdtempSync(join(tmpdir(), "wire-"));
+const TMP = tmpDir("wire-");
 let bridge: ChildProcess | undefined;
 after(() => { bridge?.kill("SIGKILL"); rmSync(TMP, { recursive: true, force: true }); });
 const hasCc = spawnSync("gcc", ["--version"]).status === 0;

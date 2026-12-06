@@ -2,16 +2,16 @@
 // while an app is in front.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
+import { tmpDir } from "../../../../host/leftovers.ts";
 
 const { after, before, test } = linuxC;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const TMP = mkdtempSync(join(tmpdir(), "keyfilter-"));
+const TMP = tmpDir("keyfilter-");
 const BIN = join(TMP, "keyfilter");
 before(() => {
   execFileSync("cc", ["-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-o", BIN, resolve(HERE, "keyfilter_driver.c")]);

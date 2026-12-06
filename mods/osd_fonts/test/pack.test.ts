@@ -3,18 +3,18 @@
 // icons layer into a full atlas, and broken files are refused without writing past a buffer.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ccSanitized, hostC } from "../../../host/testing.ts";
 import { buildDpf, SHEETS } from "../web/dpf.ts";
+import { tmpDir } from "../../../host/leftovers.ts";
 
 const { after, before, test } = hostC;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ASSETS = resolve(HERE, "../assets");
-const TMP = mkdtempSync(join(tmpdir(), "osd_fonts-"));
+const TMP = tmpDir("osd_fonts-");
 const BIN = join(TMP, "dpf");
 before(() => ccSanitized(BIN, resolve(HERE, "driver.c"), ["-O1", "-g", "-Wall", "-Wextra", "-Werror", "-std=gnu11"]));
 after(() => rmSync(TMP, { recursive: true, force: true }));
