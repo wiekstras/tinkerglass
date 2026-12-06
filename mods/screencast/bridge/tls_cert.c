@@ -16,6 +16,9 @@
 #define CA_BACKDATE_DAYS 2
 #define LEAF_DAYS 397
 #define LEAF_BACKDATE_DAYS 2
+/* 2026-12-01. A reproducible build (SOURCE_DATE_EPOCH, as in `nix develop`) stamps __DATE__ 1980, so the build date
+ * alone does not keep certificates from a goggles clock that was never set out of the past. */
+#define CLOCK_FLOOR ((time_t)1796083200)
 #define KEY_FILE "ca.key"
 #define CERT_FILE "ca.crt"
 #define KEY_DER_BYTES 121
@@ -311,7 +314,8 @@ time_t tls_clock(time_t wall) {
         tm.tm_sec = ss;
         built = timegm(&tm);
     }
-    return wall < built ? built : wall;
+    time_t floor = built > CLOCK_FLOOR ? built : CLOCK_FLOOR;
+    return wall < floor ? floor : wall;
 }
 
 int tls_random(void *buf, size_t n) {
@@ -554,7 +558,7 @@ static int new_serial(uint8_t serial[SERIAL_BYTES]) {
     return 0;
 }
 
-static int ca_create(tls_ca_t *ca, char *err, size_t en) {
+static int ca_create(tls_ca_t *ca, time_t now, char *err, size_t en) {
     cert_t c;
     memset(&c, 0, sizeof c);
     if (new_key(ca->key, ca->point) < 0 || new_serial(c.serial) < 0) {
@@ -567,7 +571,7 @@ static int ca_create(tls_ca_t *ca, char *err, size_t en) {
     snprintf(cn, sizeof cn, "tinkerglass goggles CA %02x%02x%02x%02x", id[0], id[1], id[2], id[3]);
     c.ca = 1;
     c.cn = cn;
-    c.nb = tls_clock(0) - (time_t)CA_BACKDATE_DAYS * DAY;
+    c.nb = now - (time_t)CA_BACKDATE_DAYS * DAY;
     c.na = c.nb + (time_t)CA_DAYS * DAY;
     c.point = ca->point;
     c.issuer_point = ca->point;
@@ -585,7 +589,7 @@ int tls_ca_open(const char *dir, time_t now, tls_ca_t *ca, int *created, char *e
         return 0;
     }
     memset(ca, 0, sizeof *ca);
-    if (ca_create(ca, err, n) < 0) return -1;
+    if (ca_create(ca, now, err, n) < 0) return -1;
     uint8_t key[KEY_DER_BYTES];
     key_der(key, ca->key, ca->point);
     if (write_file(dir, KEY_FILE, key, sizeof key, 0600) < 0 || write_file(dir, CERT_FILE, ca->cert, ca->cert_n, 0644) < 0) {

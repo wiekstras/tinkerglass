@@ -322,7 +322,7 @@ The goggles keep a certificate authority of their own in the mod's data folder (
 It is made on the first HTTPS start (10 years) and replaced when under 400 days remain or the key does not fit the
 certificate. Its name constraints allow only private network addresses (127/8, 10/8, 172.16/12, 192.168/16,
 169.254/16), so a phone that trusts it can be impersonated only inside those networks. At every start the bridge signs a
-certificate for the link's current address (397 days; the clock is never taken before the build date) and keeps it in
+certificate for the link's current address (397 days; the clock is never taken before the build date or 2026-12-01) and keeps it in
 RAM. Without trusting the authority a browser shows its certificate warning, which you may continue past; the page then
 has WebCodecs, and the warning returns whenever the viewer restarts. To trust the authority open `/ca` on either port:
 `/ca.crt` (Android: Settings, Security, Encryption and credentials, Install a certificate, CA certificate), and
