@@ -18,13 +18,14 @@
   "build": {
     "bins": {
       "network": {
-        "src": ["src/*.c"]
+        "src": ["src/*.c", "page/*.c"],
+        "use": ["ui"]
       }
     }
   },
   "menu": [
-    { "label": "Network", "subtitle": "Turn the goggles' hotspot or Wi-Fi connection on or off (Mode in settings)",
-      "run": "network", "args": ["toggle"], "priority": 260 }
+    { "label": "Network", "subtitle": "What the goggles' hotspot or Wi-Fi connection is doing; turn it on or off",
+      "run": "network", "args": ["page"], "priority": 260 }
   ],
   "config": {
     "mode": { "type": "enum", "label": "Mode", "default": "off", "options": ["off", "ap", "join"], "live": true, "help": "What More → Network and Screen Cast bring up. off: nothing (Screen Cast uses USB, or a link that is still up). ap: the goggles host a Wi-Fi hotspot (192.168.4.1) that other devices join. join: the goggles join the Wi-Fi network below. Applies the next time the link comes up." },

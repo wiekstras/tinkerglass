@@ -104,3 +104,11 @@ int net_cfg_check(const net_cfg_t *c, char *err, size_t n) {
                         c->channel);
     return 0;
 }
+
+void net_cfg_problem(const net_cfg_t *c, char *out, size_t n) {
+    out[0] = 0;
+    if (c->mode == NET_OFF) return;
+    if (net_cfg_check(c, out, n) < 0) return;
+    if (c->mode == NET_JOIN && !strcmp(c->ssid, DEFAULT_SSID))
+        snprintf(out, n, "join looks for \"%s\", the hotspot's own name: set Wi-Fi name and password", c->ssid);
+}

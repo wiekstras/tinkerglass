@@ -35,6 +35,7 @@ typedef struct {
 
 static volatile sig_atomic_t g_stop;
 static FILE *g_log;
+static char g_said[512];
 
 static void on_term(int sig) { (void)sig; g_stop = 1; }
 
@@ -45,11 +46,26 @@ static void say(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(b, sizeof b, fmt, ap);
     va_end(ap);
+    snprintf(g_said, sizeof g_said, "%s", b);
     fprintf(stderr, "network: %s\n", b);
     if (g_log) {
         fprintf(g_log, "%lld %s\n", (long long)time(NULL), b);
         fflush(g_log);
     }
+}
+
+/* why the last `up` failed or its link went away, for the Network page; removed once a link comes up */
+static void failure_store(int failed) {
+    char p[NET_PATH_MAX];
+    sys_run_path(p, sizeof p, NET_FAILURE_FILE);
+    if (!failed || !*g_said) {
+        unlink(p);
+        return;
+    }
+    FILE *f = fopen(p, "we");
+    if (!f) return;
+    fprintf(f, "%s\n", g_said);
+    fclose(f);
 }
 
 static void log_open(void) {
@@ -212,6 +228,7 @@ static void hold(const state_t *me, const net_link_t *link, const net_cfg_t *cfg
         char why[160];
         if (!link->alive(cfg, why, sizeof why)) {
             say("%s %s: %s, taking it down", me->link, me->mode, why);
+            failure_store(1);
             break;
         }
     }
@@ -262,7 +279,7 @@ static void handoff_lost(pid_t child, const state_t *starter, const net_link_t *
 }
 
 /* 0 and the state printed; 1 failed; 3 the mode is off */
-static int cmd_up(const char *want) {
+static int up_once(const char *want) {
     net_cfg_t cfg;
     state_t s;
     install_handlers();
@@ -409,6 +426,14 @@ static int cmd_up(const char *want) {
     }
 }
 
+/* a failure is kept only while no link is up: "already up" is not one */
+static int cmd_up(const char *want) {
+    int rc = up_once(want);
+    state_t s;
+    if (rc == 0 || state_live(&s) == ST_NONE) failure_store(rc != 0);
+    return rc;
+}
+
 /* want: release only the link that holder (pid and start time, as `up` printed them) still holds; NULL: the
  * link, whoever holds it. The check is made under the lock, so a replacement link is never taken down. */
 static int cmd_down(const state_t *want) {
@@ -505,9 +530,33 @@ static void json_band(wifi_band_t b, const wifi_signal_t *g) {
 
 static int is_wifi(const state_t *s) { return s->kind == ST_UP && !strcmp(s->link, "wifi"); }
 
-static int cmd_status(int json) {
+static void last_failure(char *out, size_t n) {
+    char p[NET_PATH_MAX];
+    sys_run_path(p, sizeof p, NET_FAILURE_FILE);
+    int len = sys_read(p, out, n);
+    if (len < 0) len = 0;
+    while (len > 0 && (out[len - 1] == '\n' || out[len - 1] == '\r')) len--;
+    out[len] = 0;
+}
+
+/* dnsmasq.leases: "<expiry> <mac> <ip> <hostname|*> <client id>" */
+static int hotspot_clients(char out[][64], int max) {
+    char p[NET_PATH_MAX], text[2048];
+    sys_run_path(p, sizeof p, "dnsmasq.leases");
+    if (sys_read(p, text, sizeof text) <= 0) return 0;
+    int n = 0;
+    for (char *l = strtok(text, "\n"); l && n < max; l = strtok(NULL, "\n")) {
+        char ip[INET_ADDRSTRLEN] = "", host[48] = "";
+        if (sscanf(l, "%*s %*s %15s %47s", ip, host) < 1 || !*ip) continue;
+        if (!strcmp(host, "*")) host[0] = 0;
+        snprintf(out[n++], 64, "%s%s%s", ip, *host ? " " : "", host);
+    }
+    return n;
+}
+
+void net_summary(net_summary_t *o) {
     state_t s;
-    net_cfg_t cfg;
+    memset(o, 0, sizeof *o);
     int k = state_live(&s);
     if (k == ST_NONE) memset(&s, 0, sizeof s);
     s.kind = k;
@@ -516,27 +565,58 @@ static int cmd_status(int json) {
         if (iface_addr(s.ifname, now, sizeof now) == 0) snprintf(s.address, sizeof s.address, "%s", now);
         else s.address[0] = 0;
     }
-    net_config(&cfg);
-    const char *configured = mode_name(cfg.mode);
+    o->state = kind_name(k);
+    snprintf(o->link, sizeof o->link, "%s", s.link);
+    snprintf(o->mode, sizeof o->mode, "%s", s.mode);
+    snprintf(o->ifname, sizeof o->ifname, "%s", s.ifname);
+    snprintf(o->address, sizeof o->address, "%s", s.address);
+    snprintf(o->ssid, sizeof o->ssid, "%s", s.ssid);
+    o->since = s.since;
+    net_config(&o->cfg);
+    o->band = band_now(&s, &o->cfg);
+    if (is_wifi(&s)) wifi_signal(s.mode, s.ifname, NULL, &o->sig);
+    net_cfg_problem(&o->cfg, o->problem, sizeof o->problem);
+    if (k != ST_UP) last_failure(o->last_error, sizeof o->last_error);
+    if (k == ST_UP && !strcmp(s.mode, "ap")) o->nclients = hotspot_clients(o->clients, NET_CLIENTS_MAX);
+    o->screencast = proc_find("screencast_brid") > 0;
+}
+
+static int cmd_status(int json) {
+    net_summary_t m;
+    net_summary(&m);
+    const char *configured = mode_name(m.cfg.mode);
     if (!json) {
+        state_t s;
+        int k = state_live(&s);
+        if (k == ST_NONE) memset(&s, 0, sizeof s);
+        s.kind = k;
+        snprintf(s.address, sizeof s.address, "%s", m.address);
         char extra[64];
         snprintf(extra, sizeof extra, "configured=%s\n", configured);
         print_state(&s, extra);
         return 0;
     }
-    wifi_signal_t g;
-    memset(&g, 0, sizeof g);
-    if (is_wifi(&s)) wifi_signal(s.mode, s.ifname, NULL, &g);
+    state_t s;
+    int k = state_live(&s);
     putchar('{');
-    json_text("state", kind_name(k), ",");
-    json_text("link", s.link, ",");
-    json_text("mode", s.mode, ",");
+    json_text("state", m.state, ",");
+    json_text("link", m.link, ",");
+    json_text("mode", m.mode, ",");
     json_int("pid", k != ST_NONE, s.pid);
-    json_text("interface", s.ifname, ",");
-    json_text("address", s.address, ",");
-    json_text("ssid", s.ssid, ",");
-    json_int("since", k != ST_NONE, s.since);
-    json_band(band_now(&s, &cfg), &g);
+    json_text("interface", m.ifname, ",");
+    json_text("address", m.address, ",");
+    json_text("ssid", m.ssid, ",");
+    json_int("since", k != ST_NONE, m.since);
+    json_band(m.band, &m.sig);
+    json_text("problem", m.problem, ",");
+    json_text("last_error", m.last_error, ",");
+    printf("\"clients\":[");
+    for (int i = 0; i < m.nclients; i++) {
+        putchar('"');
+        for (const char *c = m.clients[i]; *c; c++) if (*c != '"' && *c != '\\' && (unsigned char)*c >= 0x20) putchar(*c);
+        printf("\"%s", i + 1 < m.nclients ? "," : "");
+    }
+    printf("],\"screencast\":%s,", m.screencast ? "true" : "false");
     json_text("configured", configured, "}\n");
     return 0;
 }

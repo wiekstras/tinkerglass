@@ -162,6 +162,26 @@ void wifi_signal(const char *mode, const char *ifname, const char *peer, wifi_si
 /* signal_poll's FREQUENCY, WIDTH ("80 MHz", "20 MHz (no HT)") and CENTER_FRQ1/2: 0 without a frequency */
 int poll_span(const char *text, int *mhz, int *lo, int *hi);
 
+/* what the goggles' Network page and `status --json` show: the link now, the settings and what is wrong */
+#define NET_CLIENTS_MAX 8
+#define NET_FAILURE_FILE "failure"   /* in the run dir: why the last `up` failed or its link went away */
+typedef struct {
+    const char *state;          /* down, starting, up, stopping */
+    char link[16], mode[8], ifname[IFNAMSIZ], address[INET_ADDRSTRLEN], ssid[64];
+    long since;
+    net_cfg_t cfg;
+    wifi_band_t band;           /* the link's band setting, else the configured one */
+    wifi_signal_t sig;          /* filled while a Wi-Fi link is up */
+    char problem[256];          /* why the saved settings cannot come up, or a likely mistake; "" when none */
+    char last_error[256];       /* the last failure in network.log while the link is not up; "" when none */
+    int nclients;               /* hotspot: devices holding a lease */
+    char clients[NET_CLIENTS_MAX][64];   /* "192.168.4.104 pixel-6-pro" */
+    int screencast;             /* Screen Cast's bridge runs */
+} net_summary_t;
+void net_summary(net_summary_t *out);
+/* why config c cannot work or is likely wrong, else "" (net_cfg_check, plus join with the hotspot's default name) */
+void net_cfg_problem(const net_cfg_t *c, char *out, size_t n);
+
 /* wifi_dhcp.c: udhcpc runs this program as its script: the exit status for the event in argv[1], or -1
  * when it is none. The lease it got, in the run dir: "<interface> <address> <seconds> <sys_ms() then>". */
 #define DHCP_LEASE_FILE "dhcp.lease"

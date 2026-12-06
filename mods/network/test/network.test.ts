@@ -502,7 +502,7 @@ test("CLI: up ap prints the state, leaves a holder process and the state file; u
   const json = JSON.parse(cli(e, "status", "--json").out);
   assert.deepEqual(json, {
     state: "up", link: "wifi", mode: "ap", pid, interface: "wlan0", address: "192.168.4.1", ssid: "Goggles 5", since: Number(s.since),
-    band_setting: "auto", allowed_mhz: null, band: "2.4", channel: 6, freq_mhz: 2437, band_warning: json.band_warning, configured: "ap",
+    band_setting: "auto", allowed_mhz: null, band: "2.4", channel: 6, freq_mhz: 2437, band_warning: json.band_warning, problem: null, last_error: null, clients: [], screencast: false, configured: "ap",
   });
   assert.match(json.band_warning, /^2\.4 GHz: the O3 uplink band/);
 
@@ -517,7 +517,8 @@ test("CLI: up ap prints the state, leaves a holder process and the state file; u
   assert.deepEqual(JSON.parse(cli(e, "status", "--json").out),
     {
       state: "down", link: null, mode: null, pid: null, interface: null, address: null, ssid: null, since: null,
-      band_setting: "auto", allowed_mhz: null, band: null, channel: null, freq_mhz: null, band_warning: null, configured: "ap",
+      band_setting: "auto", allowed_mhz: null, band: null, channel: null, freq_mhz: null, band_warning: null, problem: null, last_error: null, clients: [], screencast: false,
+      configured: "ap",
     });
 });
 
@@ -544,6 +545,18 @@ test("CLI: mode off does nothing (exit 3); bad usage is exit 2", () => {
   assert.equal(cli(e, "up", "both").code, 2);
   assert.equal(cli(e, "status", "--yaml").code, 2);
   assert.equal(fields(cli(e, "status").out).configured, "off");
+});
+
+test("status --json: why the last up failed until a link comes up; a join with the hotspot's default name", () => {
+  const e = fakeRoot();
+  assert.equal(cli(e, "up").code, 3);
+  assert.match(JSON.parse(cli(e, "status", "--json").out).last_error, /^mode is off/);
+  assert.equal(cli(e, "up", "ap").code, 0);
+  cli(e, "down");
+  assert.equal(JSON.parse(cli(e, "status", "--json").out).last_error, null);
+
+  const j = fakeRoot({ conf: "mode=join\npsk=password1\n" });
+  assert.match(JSON.parse(cli(j, "status", "--json").out).problem, /looks for "tinkerglass", the hotspot's own name/);
 });
 
 test("CLI: DJI's Wi-Fi running refuses with exit 1 and leaves no state", () => {
@@ -693,7 +706,7 @@ test("status --json: band setting, allowed list, where the radio is and the O3 w
   assert.deepEqual({ ...s, pid: 0, since: 0 }, {
     state: "up", link: "wifi", mode: "join", pid: 0, interface: "wlan0", address: "192.168.1.50", ssid: "home", since: 0,
     band_setting: "5low", allowed_mhz: [5180, 5200, 5220, 5240], band: "5", channel: 48, freq_mhz: 5240, band_warning: null,
-    configured: "join",
+    problem: null, last_error: null, clients: [], screencast: false, configured: "join",
   });
   assert.equal(s.pid, Number(up.pid));
   cli(e, "down");

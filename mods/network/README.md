@@ -85,7 +85,8 @@ network down                      take it down, whoever brought it up
 network down --holder=PID:START   take it down only if that holder (as `up` printed it) still holds it
 network status [--json]
 network signal [--json] [--peer IP]   the link's signal strength, as JSON
-network toggle                    the menu entry: down when up, else up
+network toggle                    down when up, else up
+network page                      the goggles' Network page (More → Network)
 ```
 
 Run it with the environment of a mod's program (`TG_RUN_DIR` = `$TG_RUN_ROOT/network`,
@@ -109,12 +110,22 @@ link is held by exactly that process (pid and start time), it is taken down and 
 
 Exit status: `0` done; `1` failed (the reason on stderr, lines starting `network: `); `2` usage; `3`
 `up` without a mode while `mode` is `off` (nothing was touched). The same lines go to
-`$TG_RUN_DIR/network.log` (the earlier run in `network.log.1`).
+`$TG_RUN_DIR/network.log` (the earlier run in `network.log.1`). A failed `up` while no link is up, and
+a holder that loses its link, also write the reason to `$TG_RUN_DIR/failure`; the next `up` that
+succeeds removes it.
 
 Stdout of `up` and `status` is the state file plus one line: `changed=0|1` for `up`,
 `configured=off|ap|join` for `status`. `status --json` prints one object with the same fields but
-`start` (`pid` and `since` as numbers, `null` when down) and the band fields above. The password is
-never printed or stored in the state.
+`start` (`pid` and `since` as numbers, `null` when down), the band fields above, `problem` (why the
+saved settings cannot work, or a likely mistake such as `join` with the hotspot's default name),
+`last_error` (the `failure` file while the link is not up), `clients` (hotspot: `"IP name"` per
+dnsmasq lease) and `screencast` (its bridge runs). The password is never printed or stored in the
+state.
+
+More → Network opens `network page`: a live view of the same summary, refreshed every 1.5 s, whose
+first row brings the link up or down by running this program by its real path (not
+`/proc/self/exe`: the holder must be named `network`). Screen Cast opens it when its `network up`
+fails, so the reason is on the goggles.
 
 `signal` always prints one JSON object (`--json` is accepted and changes nothing): `link`, `mode`,
 the band fields, `rssi_dbm`, `link_mbps` and `signal_error`. A joined link reads `wpa_cli
