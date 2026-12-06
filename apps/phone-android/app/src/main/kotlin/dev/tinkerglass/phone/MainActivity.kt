@@ -360,6 +360,7 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
         showScreen(false)
         connect.setRecent(prefs.recent)
         if (ep == null || port == null) return
+        bindToWifi()
         connect.setProblem(Problem(Phase.IDLE, "Stopping the stream", "Asking the goggles to stop Screen Cast and take their network down."))
         control.execute {
             val r = Control.stop(ep.host, port)
@@ -381,6 +382,7 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
             return
         }
         connect.setProblem(null)
+        bindToWifi()
         connect.setFinding(true, "Asking the local network. A sweep of nearby addresses starts after 1 s; up to 20 s in all.")
         @Suppress("DEPRECATION")
         val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
@@ -401,9 +403,21 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
         }.also { it.start() }
     }
 
+    /**
+     * Sockets follow the phone's current Wi-Fi or Ethernet network, never one it has left: a process stays bound to the
+     * network it was bound to, so after a switch to the goggles' hotspot every request went to the old network.
+     */
     private fun bindToWifi() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        cm.localNetwork()?.let { cm.bindProcessToNetwork(it) }
+        try {
+            cm.bindProcessToNetwork(cm.localNetwork())
+        } catch (_: RuntimeException) {
+        }
+    }
+
+    private val netCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) { ui.post { bindToWifi() } }
+        override fun onLost(network: android.net.Network) { ui.post { bindToWifi() } }
     }
 
     private fun startStream() {
@@ -422,10 +436,7 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
         weak.reset()
         sentEnc = prefs.enc
         controlError = null
-        try {
-            bindToWifi()
-        } catch (_: RuntimeException) {
-        }
+        bindToWifi()
         // the phone's own choice first, so the encoder usually opens with it (else it restarts once when it arrives)
         prefs.enc?.let { enc -> control.execute { Control.settings(e.host, e.statusPort(http), enc) } }
         streamer = Streamer(e.host, port, plan.http, this, 250_000_000L, true, effective).also { it.start() }
@@ -448,12 +459,22 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
 
     override fun onStart() {
         super.onStart()
+        bindToWifi()
+        try {
+            (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).registerNetworkCallback(
+                android.net.NetworkRequest.Builder().addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI).build(), netCallback)
+        } catch (_: RuntimeException) {
+        }
         ui.post(tick)
         if (probeMode != null) ui.postDelayed(report, 30_000)
         if (live && gaveUp == null) startStream()
     }
 
     override fun onStop() {
+        try {
+            (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(netCallback)
+        } catch (_: RuntimeException) {
+        }
         ui.removeCallbacks(tick)
         ui.removeCallbacks(report)
         if (probeMode != null) Log.i(PROBE_TAG, "final ${probeMode}\n" + probe.report(System.nanoTime()))
