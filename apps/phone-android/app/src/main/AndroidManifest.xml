@@ -8,6 +8,8 @@
     <application
         android:allowBackup="false"
         android:label="Tinkerglass"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme">
         <activity
