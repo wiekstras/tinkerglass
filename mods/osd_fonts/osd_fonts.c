@@ -34,13 +34,10 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include <dlfcn.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <time.h>
-#include <unistd.h>
 
 #include "tg.h"
 
@@ -50,40 +47,7 @@ TG_MOD("osd_fonts");
 
 int goggles_font_init(const tg_host *host);    /* goggles_font.c */
 
-enum { MAX_PACKS = 32 };
-
-static dpack *g_pack[MAX_PACKS];        /* never freed: the engine may still read them */
-static int g_npack;
 static long long g_epoch;               /* bumped on every settings change */
-
-static dpack *pack_load(const char *path) {
-    for (int i = 0; i < g_npack; i++)
-        if (!strcmp(g_pack[i]->path, path)) return g_pack[i];
-    if (g_npack >= MAX_PACKS) return NULL;
-
-    struct stat st;
-    if (stat(path, &st) != 0 || st.st_size < 8 + DPF_HEADER) return NULL;
-    unsigned char *buf = malloc((size_t)st.st_size);
-    if (!buf) return NULL;
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) { free(buf); return NULL; }
-    size_t got = 0;
-    while (got < (size_t)st.st_size) {
-        ssize_t n = read(fd, buf + got, (size_t)st.st_size - got);
-        if (n <= 0) break;
-        got += (size_t)n;
-    }
-    close(fd);
-    dpack *p = calloc(1, sizeof *p);
-    if (!p || got != (size_t)st.st_size || dpf_parse(p, buf, got) != 0) {
-        free(buf);
-        free(p);
-        return NULL;
-    }
-    snprintf(p->path, sizeof p->path, "%s", path);
-    g_pack[g_npack++] = p;
-    return p;
-}
 
 /* ---- what we hand the engine -------------------------------------------------- */
 
@@ -372,7 +336,7 @@ static dpack *resolve(const char *kind, const char *value, int canvas, const cha
         if (!files) return NULL;
         snprintf(path, sizeof path, "%s/assets/%s-%s.dpf", files, kind, pick);
     }
-    dpack *p = pack_load(path);
+    dpack *p = pack_load(path, NULL);   /* a replaced pack stays allocated */
     if (!p) TG_LOG(H, TG_WARN, "%s: not a usable pack", path);
     return p;
 }

@@ -96,6 +96,67 @@ test("choices are saved at once, other lines kept, reload requested on leaving",
   assert.ok(readdirSync(dir).length >= 6, "a frame per screen");
 });
 
+// accent pixels (tg_ui's C_ACCENT) at the right end of the title line, where tg_ui_note draws
+function notePixels(ppm: string) {
+  const b = readFileSync(ppm);
+  const off = b.length - 1920 * 1080 * 3;
+  let n = 0;
+  for (let y = 150; y < 214; y++)
+    for (let x = 1300; x < 1520; x++) {
+      const i = off + (y * 1920 + x) * 3;
+      if (b[i] === 0x5f && b[i + 1] === 0xd4 && b[i + 2] === 0xc4) n++;
+    }
+  return n;
+}
+
+test("a change shows Saved on the title line until the next key", () => {
+  const r = root();
+  const dir = mkdtempSync(join(TMP, "frames-"));
+  // frames: opening, the list, Background's page, after the change, after the next key
+  run(r, "OK,RIGHT,DOWN,BACK,BACK", join(dir, "f-%02d.ppm"));
+  assert.equal(conf(r), "picture=Aurora\n");
+  assert.equal(notePixels(join(dir, "f-02.ppm")), 0, "nothing before a change");
+  assert.ok(notePixels(join(dir, "f-03.ppm")) > 1000, "the note after the change");
+  assert.equal(notePixels(join(dir, "f-04.ppm")), 0, "gone at the next key");
+});
+
+// a frame's pixel at x, y as [r, g, b]
+function pixels(ppm: string) {
+  const b = readFileSync(ppm);
+  const off = b.length - 1920 * 1080 * 3;
+  return (x: number, y: number) => [...b.subarray(off + (y * 1920 + x) * 3, off + (y * 1920 + x) * 3 + 3)];
+}
+
+test("the note goes when its time is up, without a key; page, selection and value stay", () => {
+  const r = root();
+  const dir = mkdtempSync(join(TMP, "frames-"));
+  // frames: opening, the list, Background's page, after the change, after the timeout
+  run(r, "OK,RIGHT,TIMEOUT,BACK,BACK", join(dir, "f-%02d.ppm"));
+  assert.equal(conf(r), "picture=Aurora\n");
+  assert.ok(notePixels(join(dir, "f-03.ppm")) > 1000, "the note after the change");
+  assert.equal(notePixels(join(dir, "f-04.ppm")), 0, "gone after the timeout");
+  const before = readFileSync(join(dir, "f-03.ppm")), after = readFileSync(join(dir, "f-04.ppm"));
+  const off = before.length - 1920 * 1080 * 3, row = 1920 * 3;
+  assert.ok(before.subarray(off + 230 * row).equals(after.subarray(off + 230 * row)), "the same page below the title line");
+});
+
+test("a long title ends before the note and inside the panel", () => {
+  const long = validateManifest({ ...tones, name: "M".repeat(60) });
+  const r = root(undefined, bundle(long));
+  const dir = mkdtempSync(join(TMP, "frames-"));
+  run(r, "OK,RIGHT,TIMEOUT,BACK,BACK", join(dir, "f-%02d.ppm"));
+  const bright = ([red, green, blue]: number[]) => red >= 0xc0 && green >= 0xc0 && blue >= 0xc0;
+  const noted = pixels(join(dir, "f-03.ppm"));
+  let pill = 1520;
+  for (let x = 900; x < 1520; x++) if (noted(x, 182).join() === "95,212,196") { pill = x; break; }
+  assert.ok(pill < 1450, "the note is there");
+  for (let y = 140; y < 224; y++)
+    for (let x = pill - 20; x < pill; x++) assert.ok(!bright(noted(x, y)), `title at ${x},${y}, the note starts at ${pill}`);
+  const plain = pixels(join(dir, "f-04.ppm"));
+  for (let y = 140; y < 224; y++)
+    for (let x = 1520; x < 1920; x++) assert.ok(!bright(plain(x, y)), `title at ${x},${y}, past the panel`);
+});
+
 test("leaving without a change writes nothing and requests no reload", () => {
   const r = root();
   run(r, "OK,DOWN,BACK,BACK");

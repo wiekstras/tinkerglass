@@ -450,8 +450,9 @@ int tg_ui_present(tg_ui *ui) {
     return 0;
 }
 
+/* TIMEOUT in $TG_UI_KEYS is a wait that ran out: TG_UI_NONE when the app waits with a timeout,
+ * skipped when it waits forever (such a wait never runs out). */
 int tg_ui_key(tg_ui *ui, int timeout_ms) {
-    (void)timeout_ms;
     static const char *names[] = { "", "UP", "DOWN", "LEFT", "RIGHT", "OK", "BACK", "EXIT" };
     static char *keys, *pos;
     answer_screencap(ui);
@@ -460,6 +461,7 @@ int tg_ui_key(tg_ui *ui, int timeout_ms) {
         char *tok = pos;
         pos = strchr(pos, ',');
         if (pos) *pos++ = 0;
+        if (!strcmp(tok, "TIMEOUT") && timeout_ms >= 0) return TG_UI_NONE;
         for (int i = 1; i < 8; i++) if (!strcmp(tok, names[i])) return i;
     }
     return TG_UI_EXIT;

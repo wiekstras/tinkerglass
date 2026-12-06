@@ -8,7 +8,8 @@
  * (run/reload.req), so the mods read their new settings; settings marked live
  * are picked up by their mod at once and need no reload.
  *
- * Numbers (int settings) are sliders: left/right step by the setting's step.
+ * Numbers (int settings) are sliders: left/right step by the setting's step. Toggles say ON or
+ * OFF next to the switch; every saved change shows "Saved" on the title line for a moment.
  * Buttons: up/down choose, left/right change, OK toggles or steps, back goes
  * back (and closes from the first page), back held closes from anywhere.
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -137,6 +138,7 @@ enum { ACT_NONE = -1, ACT_REBOOT, ACT_STOP, ACT_OFF };
 
 #define HINT_MODS "Up/Down  choose   ·   OK  open   ·   Back  close"
 #define HINT_FIELDS "Up/Down  choose   ·   Left/Right  change   ·   Back  done"
+#define NOTE_MS 1500               /* how long "Saved" shows after a change */
 
 /* Ask the session (the file it watches; the settings app runs in the session's domain, so it
  * may read and write its run dir): 1 written. */
@@ -166,6 +168,7 @@ int main(void) {
     };
     int page = -1;                 /* -1: the list (mods and the actions), else index of the mod */
     int sel_mod = 0, sel = 0, changed = 0, done = ACT_NONE;
+    const char *note = NULL;       /* after a change: shown until the next key or NOTE_MS */
     for (;;) {
         tg_ui_item items[MAX_FIELDS > MAX_MODS + ACTIONS ? MAX_FIELDS : MAX_MODS + ACTIONS];
         char details[MAX_MODS + ACTIONS][TXT];
@@ -193,12 +196,15 @@ int main(void) {
             }
             int live = 1;
             for (int i = 0; i < m->nf; i++) live &= m->f[i].live;
+            tg_ui_note(ui, note);
             tg_ui_list(ui, m->name, live ? "Changes apply at once" : "Changes apply when you leave", items, m->nf,
                        sel, HINT_FIELDS);
         }
         tg_ui_present(ui);
 
-        int k = tg_ui_key(ui, -1);
+        int k = tg_ui_key(ui, note ? NOTE_MS : -1);
+        note = NULL;
+        if (k == TG_UI_NONE) continue;
         if (k == TG_UI_EXIT) break;
         if (page < 0) {
             int n = g_nmods + ACTIONS;
@@ -239,8 +245,10 @@ int main(void) {
                 change(&m->f[sel], k == TG_UI_LEFT ? -1 : 1);
                 if (save_value(m, &m->f[sel]) == 0) {
                     if (!m->f[sel].live) changed = 1;
+                    note = "Saved";
                     tgc_log('I', "settings", "%s: %s=%s", m->id, m->f[sel].key, m->f[sel].value);
                 } else {
+                    note = "Not saved";
                     tgc_log('E', "settings", "cannot save %s", m->id);
                 }
             }

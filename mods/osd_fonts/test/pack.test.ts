@@ -116,3 +116,40 @@ test("a text layer from the app's converter is one the mod reads and composes", 
   assert.equal(answers[0], "ok 2");
   Object.values(ATLASES).forEach(([w, h], i) => assert.match(answers[i + 1], new RegExp(`^ok ${w} ${h} \\d+$`)));
 });
+
+test("a pack replaced at the same path is loaded again, a removed one is not served", () => {
+  // What font=uploaded does when a new <data>/osd_fonts.dpf arrives: a settings change loads the
+  // path again. An unchanged file is the cached entry; new bytes are a new pack, even at the same
+  // size written within the same second, and a file that is gone is no pack.
+  const fnv = (b: Buffer) => b.reduce((h, v) => Math.imul(h ^ v, 16777619) >>> 0, 2166136261).toString(16).padStart(8, "0");
+  const a = readFileSync(asset("text-atkinson.dpf"));
+  const b = readFileSync(asset("text-inav.dpf"));
+  const b2 = Buffer.from(b);
+  b2[b2.length - 9] ^= 0x40;                                     // same size, one stream byte apart
+  const fileB2 = join(TMP, "inav-flipped.dpf");
+  writeFileSync(fileB2, b2);
+  const up = join(TMP, "osd_fonts.dpf");
+  const as = (state: string, buf: Buffer) => `${state} ${buf.length} ${fnv(buf)}`;
+
+  const flips = Array.from({ length: 40 }, (_, i) => (i % 2 ? fileB2 : asset("text-inav.dpf")));
+  const answers = run(
+    ["put", asset("text-atkinson.dpf"), up], ["load", up], ["load", up],
+    ["put", asset("text-inav.dpf"), up], ["load", up],
+    ["put", fileB2, up], ["load", up],
+    ...flips.flatMap((f) => [["put", f, up], ["load", up]]),
+    ["rm", up], ["load", up],
+    ["put", asset("text-inav.dpf"), up], ["load", up],
+    ["load", asset("icons-inav.dpf")], ["load", asset("icons-inav.dpf")],
+  );
+  const loads = answers.filter((x) => x !== "ok");
+  assert.equal(loads.length, answers.length - (3 + flips.length + 2), "every put and rm succeeded");
+  assert.equal(loads[0], as("loaded", a));
+  assert.equal(loads[1], as("cached", a), "an unchanged file is the same entry");
+  assert.equal(loads[2], as("loaded", b), "a replaced file is served with its new bytes");
+  assert.equal(loads[3], as("loaded", b2), "a change that keeps the size is seen too");
+  flips.forEach((f, i) => assert.equal(loads[4 + i], as("loaded", f === fileB2 ? b2 : b), `replacement ${i + 1} (past the table's 32 entries)`));
+  assert.equal(loads[4 + flips.length], "none", "a removed upload is not served");
+  assert.equal(loads[5 + flips.length], as("loaded", b), "and an upload after it is");
+  const icons = readFileSync(asset("icons-inav.dpf"));
+  assert.deepEqual(loads.slice(6 + flips.length), [as("loaded", icons), as("cached", icons)]);
+});

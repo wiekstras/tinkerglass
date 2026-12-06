@@ -264,7 +264,18 @@ static void chrome(tg_ui *ui, const char *title, const char *subtitle) {
     tg_ui_outline(ui, bx + 30, by + 4, 56, 56, 28, 9, C_ACCENT_BACK);
     tg_ui_outline(ui, bx, by + 4, 56, 56, 28, 9, C_ACCENT);
     tg_ui_rect(ui, bx + 19, by + 23, 18, 18, 9, C_ACCENT);
-    tg_ui_text(ui, TG_FONT_TITLE, bx + 114, by - 2, title, C_TEXT);
+    /* the note (tg_ui_note) at the right end of the title line; the title is cut short of it */
+    int title_end = PANEL_X + PANEL_W;
+    if (ui->note && *ui->note) {
+        int lh = tg_ui_line_height(ui, TG_FONT_STRONG);
+        int w = tg_ui_text_width(ui, TG_FONT_STRONG, ui->note) + 48, h = lh + 16;
+        int x = title_end - w, y = by + (64 - h) / 2;
+        tg_ui_rect(ui, x, y, w, h, h / 2, C_ACCENT);
+        tg_ui_text(ui, TG_FONT_STRONG, x + 24, y + 8, ui->note, C_ACCENT_INK);
+        title_end = x - 24;
+    }
+    ui->note = NULL;
+    text_fit(ui, TG_FONT_TITLE, bx + 114, by - 2, title, title_end - (bx + 114), C_TEXT);
     if (subtitle && *subtitle) tg_ui_text(ui, TG_FONT_BODY, bx + 114, by + 66, subtitle, C_MUTED);
 }
 
@@ -274,9 +285,28 @@ static void hint_line(tg_ui *ui, const char *hint) {
     tg_ui_text(ui, TG_FONT_SMALL, PANEL_X, 962, hint, C_MUTED);
 }
 
-static void toggle(tg_ui *ui, int x, int y, int on) {
-    tg_ui_rect(ui, x, y, 92, 48, 24, on ? C_ACCENT : C_OFF);
-    tg_ui_rect(ui, on ? x + 48 : x + 4, y + 4, 40, 40, 20, on ? C_ACCENT_INK : 0xffc9d4d5u);
+/* A switch with its state in words: on the goggles' small, dim picture the knob's side alone is
+ * easy to misread, so "ON" (accent) or "OFF" (muted) stands left of it and the off track gets an
+ * edge. Returns the width used, ending at x_end. */
+#define SWITCH_W 92
+#define SWITCH_H 48
+static int toggle(tg_ui *ui, int x_end, int y, int on) {
+    int x = x_end - SWITCH_W;
+    if (on) {
+        tg_ui_rect(ui, x, y, SWITCH_W, SWITCH_H, SWITCH_H / 2, C_ACCENT);
+        tg_ui_rect(ui, x + 48, y + 4, 40, 40, 20, C_ACCENT_INK);
+    } else {
+        tg_ui_rect(ui, x, y, SWITCH_W, SWITCH_H, SWITCH_H / 2, C_OFF);
+        tg_ui_outline(ui, x, y, SWITCH_W, SWITCH_H, SWITCH_H / 2, 3, C_MUTED);
+        tg_ui_rect(ui, x + 6, y + 6, 36, 36, 18, C_MUTED);
+    }
+    /* the words right-aligned on the wider one, so every row's switch and word line up */
+    int ww = tg_ui_text_width(ui, TG_FONT_STRONG, "OFF");
+    const char *w = on ? "ON" : "OFF";
+    int lh = tg_ui_line_height(ui, TG_FONT_STRONG);
+    tg_ui_text(ui, TG_FONT_STRONG, x - 20 - tg_ui_text_width(ui, TG_FONT_STRONG, w), y + (SWITCH_H - lh) / 2 + 2, w,
+               on ? C_ACCENT : C_MUTED);
+    return SWITCH_W + 20 + ww;
 }
 
 void tg_ui_list(tg_ui *ui, const char *title, const char *subtitle, const tg_ui_item *items, int n,
@@ -296,14 +326,18 @@ void tg_ui_list(tg_ui *ui, const char *title, const char *subtitle, const tg_ui_
         /* value on the right */
         int rx = PANEL_X + PANEL_W - 36;
         if (it->kind == TG_ITEM_TOGGLE) {
-            value_w = 92;
-            toggle(ui, rx - 92, y + (ROW_H - 48) / 2, it->value && it->value[0] == '1');
+            value_w = toggle(ui, rx, y + (ROW_H - SWITCH_H) / 2, it->value && it->value[0] == '1');
         } else if (it->kind == TG_ITEM_CHOICE && it->value) {
-            char v[160];
-            snprintf(v, sizeof v, "‹  %s  ›", it->value);
-            value_w = tg_ui_text_width(ui, TG_FONT_BODY, v);
-            tg_ui_text(ui, TG_FONT_BODY, rx - value_w, y + (ROW_H - tg_ui_line_height(ui, TG_FONT_BODY)) / 2 + 2,
-                       v, sel ? C_ACCENT : C_TEXT);
+            /* the value bright and strong between dim arrows: it reads as the current choice */
+            int lw = tg_ui_text_width(ui, TG_FONT_BODY, "‹   "), rw = tg_ui_text_width(ui, TG_FONT_BODY, "   ›");
+            int vw = tg_ui_text_width(ui, TG_FONT_STRONG, it->value);
+            int vy = y + (ROW_H - tg_ui_line_height(ui, TG_FONT_STRONG)) / 2 + 2;
+            int by = y + (ROW_H - tg_ui_line_height(ui, TG_FONT_BODY)) / 2 + 2;
+            uint32_t arrows = sel ? C_ACCENT : C_MUTED;
+            value_w = lw + vw + rw;
+            tg_ui_text(ui, TG_FONT_BODY, rx - value_w, by, "‹", arrows);
+            tg_ui_text(ui, TG_FONT_STRONG, rx - rw - vw, vy, it->value, sel ? C_ACCENT : C_TEXT);
+            tg_ui_text(ui, TG_FONT_BODY, rx - tg_ui_text_width(ui, TG_FONT_BODY, "›"), by, "›", arrows);
         } else if (it->kind == TG_ITEM_SLIDER) {
             /* track, filled part, knob; the value (e.g. "120%") left of it */
             int bw = 320, bh = 12, bx = rx - bw, by = y + (ROW_H - bh) / 2;
@@ -344,3 +378,5 @@ void tg_ui_message(tg_ui *ui, const char *title, const char *text) {
     chrome(ui, title, NULL);
     if (text) tg_ui_text(ui, TG_FONT_BODY, PANEL_X, LIST_Y + 20, text, C_MUTED);
 }
+
+void tg_ui_note(tg_ui *ui, const char *text) { ui->note = text; }

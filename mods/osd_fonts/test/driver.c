@@ -11,6 +11,11 @@
  *   check <file>                          an .ofa: "ok <glyphs of face 0..3>" or "bad"
  *   glyph <file> <face> <code>            "<ox> <oy> <w> <h> <advance> <sum of coverage>" or "none"
  *                                         (with TG_ASAN=1, a read past the file aborts)
+ *   load <file>                           pack_load as the mod calls it on a settings change: "none",
+ *                                         or "<cached|loaded> <bytes> <fnv1a of the bytes, hex>"
+ *                                         (cached = the entry the previous load of this path gave)
+ *   put <src> <dst>                       overwrite <dst> in place with <src>'s bytes: "ok"
+ *   rm <file>                             delete it: "ok"
  * SPDX-License-Identifier: AGPL-3.0-or-later */
 #include <stdio.h>
 #include <stdlib.h>
@@ -132,6 +137,33 @@ static void ofa_cmd(const char *path, const char *face_s, const char *code_s) {
     free(buf);
 }
 
+static void load_cmd(const char *path) {
+    static dpack *last[MAX_PACKS];              /* per slot, the entry the previous load gave */
+    dpack *displaced = NULL;
+    dpack *p = pack_load(path, &displaced);
+    if (!p) {
+        printf("none\n");
+    } else {
+        int slot = 0;
+        while (g_pack[slot] != p) slot++;
+        unsigned h = 2166136261u;
+        for (size_t i = 0; i < p->len; i++) h = (h ^ p->file[i]) * 16777619u;
+        printf("%s %zu %08x\n", last[slot] == p ? "cached" : "loaded", p->len, h);
+        last[slot] = p;
+    }
+    drop(displaced);                            /* the mod keeps it; the driver need not */
+}
+
+static void put_cmd(const char *src, const char *dst) {
+    size_t len;
+    unsigned char *buf = slurp(src, &len);
+    FILE *f = buf ? fopen(dst, "wb") : NULL;
+    int ok = f && fwrite(buf, 1, len, f) == len;
+    if (f && fclose(f) != 0) ok = 0;
+    printf("%s\n", ok ? "ok" : "bad");
+    free(buf);
+}
+
 int main(void) {
     char line[4096];
     while (fgets(line, sizeof line, stdin)) {
@@ -155,9 +187,16 @@ int main(void) {
             ofa_cmd(f[1], NULL, NULL);
         } else if (!strcmp(f[0], "glyph") && f[3]) {
             ofa_cmd(f[1], f[2], f[3]);
+        } else if (!strcmp(f[0], "load") && f[1]) {
+            load_cmd(f[1]);
+        } else if (!strcmp(f[0], "put") && f[2]) {
+            put_cmd(f[1], f[2]);
+        } else if (!strcmp(f[0], "rm") && f[1]) {
+            printf("%s\n", unlink(f[1]) == 0 ? "ok" : "bad");
         }
         printf("--\n");
         fflush(stdout);
     }
+    for (int i = 0; i < g_npack; i++) drop(g_pack[i]);
     return 0;
 }

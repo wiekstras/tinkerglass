@@ -47,6 +47,7 @@ struct tg_ui {
     pthread_mutex_t mu;
     uint32_t pushed;
     int dump_n;                      /* host builds */
+    const char *note;                /* tg_ui_note, for the next screen */
 };
 
 void ui_log(tg_ui *ui, char level, const char *fmt, ...) __attribute__((format(printf, 3, 4)));

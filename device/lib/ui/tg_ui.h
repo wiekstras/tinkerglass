@@ -81,5 +81,9 @@ void tg_ui_list(tg_ui *ui, const char *title, const char *subtitle, const tg_ui_
                 int selected, const char *hint);
 /* A centred message on the standard background (e.g. "Applying…"). */
 void tg_ui_message(tg_ui *ui, const char *title, const char *text);
+/* A short note in an accent pill at the right end of the next screen's title line (e.g. "Saved"):
+ * call it before tg_ui_list or tg_ui_message, which cut the title short of it. `text` must stay
+ * valid until then; the note shows on that screen only. */
+void tg_ui_note(tg_ui *ui, const char *text);
 
 #endif

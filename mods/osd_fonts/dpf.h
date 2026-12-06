@@ -1,15 +1,20 @@
 /*
  * osd_fonts: the parts that need no goggles - EW's compressed bitmap stream (both ways), the .dpf
- * pack format and the composition of an atlas from a text layer and an icons layer. Header-only
- * and free of tg.h and Embedded Wizard, so a host driver (test/driver.c) runs exactly this code.
+ * pack format and its loading, and the composition of an atlas from a text layer and an icons
+ * layer. Header-only and free of tg.h and Embedded Wizard, so a host driver (test/driver.c) runs
+ * exactly this code.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #ifndef OSD_FONTS_DPF_H
 #define OSD_FONTS_DPF_H
 
+#include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 enum { TEXT_LO = 0x20, TEXT_HI = 0x5F };          /* the ASCII slots of the overlay */
 static int is_text(int code) { return code >= TEXT_LO && code <= TEXT_HI; }
@@ -237,6 +242,61 @@ static unsigned char *sheet_pixels(dpack *p, const char *name, dsheet **out, int
     }
     if (out) *out = s;
     return px;
+}
+
+/* ---- loaded packs ---------------------------------------------------------------- */
+
+/* One entry per path. A pack is never freed in the mod (the UI thread may still be composing from
+ * it), but a file is read whole on every load and compared with its entry: different bytes (an
+ * upload replaced, even with the same size and timestamp) are parsed into a new pack that takes the
+ * path's slot. So an unchanged file is the same entry, and the table never fills up. */
+enum { MAX_PACKS = 32 };
+
+static dpack *g_pack[MAX_PACKS];
+static int g_npack;
+
+/* The pack at `path` as the file is now, or NULL (missing, unreadable or not a pack). An entry it
+ * replaces goes to *displaced, if given, for the caller to free; the mod passes NULL and keeps it. */
+static dpack *pack_load(const char *path, dpack **displaced) {
+    if (displaced) *displaced = NULL;
+    struct stat st;
+    if (stat(path, &st) != 0 || st.st_size < 8 + DPF_HEADER) return NULL;
+    unsigned char *buf = malloc((size_t)st.st_size);
+    if (!buf) return NULL;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) { free(buf); return NULL; }
+    size_t got = 0;
+    while (got < (size_t)st.st_size) {
+        ssize_t n = read(fd, buf + got, (size_t)st.st_size - got);
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    close(fd);
+    if (got != (size_t)st.st_size) { free(buf); return NULL; }
+
+    int slot = -1;
+    for (int i = 0; i < g_npack; i++)
+        if (!strcmp(g_pack[i]->path, path)) { slot = i; break; }
+    if (slot >= 0 && g_pack[slot]->len == got && !memcmp(g_pack[slot]->file, buf, got)) {
+        free(buf);
+        return g_pack[slot];
+    }
+    if (slot < 0 && g_npack >= MAX_PACKS) { free(buf); return NULL; }
+
+    dpack *p = calloc(1, sizeof *p);
+    if (!p || dpf_parse(p, buf, got) != 0) {
+        free(buf);
+        free(p);
+        return NULL;
+    }
+    snprintf(p->path, sizeof p->path, "%s", path);
+    if (slot < 0) {
+        g_pack[g_npack++] = p;
+    } else {
+        if (displaced) *displaced = g_pack[slot];
+        g_pack[slot] = p;
+    }
+    return p;
 }
 
 /* ---- composition ---------------------------------------------------------------- */
