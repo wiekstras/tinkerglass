@@ -2,7 +2,7 @@
 // from $TG_UI_KEYS; device paths live under a temporary $TG_ROOT.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
@@ -640,9 +640,17 @@ test("unchanged tails are cached; appends keep the selected line and rotation cl
     assert.equal(await step("right"), "0\tstream\tstream");
     assert.equal(await step("down"), "0\tstream\tsecond line");
     writeFileSync(path, APP_LOG + "2026-12-07T00:00:00.000Z W stream[12] newer warning\n");
+    const T = new Date("2026-12-07T00:00:00Z");
+    utimesSync(path, T, T);
     assert.equal(await step("poll"), "1\tstream\tsecond line");
-    writeFileSync(path, "2026-12-07T00:00:01.000Z E menu[3] rotated\n");
+    // rotation: another file of the same size and time renamed over it; only the inode differs
+    const rotated = "2026-12-07T00:00:01.000Z E menu[3] rotated\n";
+    writeFileSync(`${path}.1`, "#".repeat(statSync(path).size - rotated.length - 1) + "\n" + rotated);
+    utimesSync(`${path}.1`, T, T);
+    renameSync(`${path}.1`, path);
     assert.equal(await step("poll"), "1\t*\tmenu: rotated");
+    writeFileSync(path, "2026-12-07T00:00:02.000Z W menu[3] rewritten\n");
+    assert.equal(await step("poll"), "1\t*\tmenu: rewritten", "a rewrite in place");
     rmSync(path);
     assert.equal(await step("poll"), "1\t*\tAll mods");
   } finally {
