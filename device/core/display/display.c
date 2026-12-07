@@ -638,7 +638,7 @@ static void badge_sync(int sample) {
         if (!__atomic_load_n(&g_root, __ATOMIC_RELAXED)) return;
         badge_state s = {0};
         for (int i = 0; i < g_nbsrc; i++)
-            badge_add(&s, g_bsrc[i].decl.glyph, g_bsrc[i].decl.n, badge_status(&g_bsrc[i]));
+            badge_add(&s, g_bsrc[i].decl.glyph, g_bsrc[i].decl.n, badge_status(&g_bsrc[i]), mode);
         next = badge_visible(&s, mode, TG_STATUS_BADGE_W, 0);
     }
     if (badge_same(&next, &g_badge_drawn) && (!next.n || g_badge_parent == __atomic_load_n(&g_root, __ATOMIC_RELAXED))) return;

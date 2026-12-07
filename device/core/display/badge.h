@@ -52,25 +52,25 @@ static inline int badge_declarations(char *text, badge_decl out[TG_STATUS_BADGE_
     return n;
 }
 
+static inline int badge_slot_on(badge_show show, const badge_pill *p) {
+    return show == BADGE_SHOW_ALL || (show == BADGE_SHOW_ACTIVE && p->tone != TG_TONE_GREY);
+}
+
 /* one mod's pills, in Home order: what its live status writes, else its declared glyphs in grey.
- * st is NULL while the mod writes no live status. */
-static inline void badge_add(badge_state *s, const char decl[][16], int ndecl, const tg_status *st) {
+ * st is NULL while the mod writes no live status. Pills that show leaves out take no slot, so
+ * idle mods cannot crowd out a coloured pill. */
+static inline void badge_add(badge_state *s, const char decl[][16], int ndecl, const tg_status *st, badge_show show) {
     for (int i = 0; i < ndecl && s->n < TG_STATUS_BADGE_MAX; i++) {
-        badge_pill *p = &s->p[s->n++];
         const tg_status_pill *live = st && i < st->npill ? &st->pill[i] : NULL;
-        p->glyph = tg_ui_icon_named(live && *live->glyph ? live->glyph : decl[i]);
-        p->tone = live ? live->tone : TG_TONE_GREY;
-        p->count = live ? live->count : -1;
-        p->level = live && p->glyph == TG_ICON_SIGNAL ? live->level : 0;
+        badge_pill p = { .glyph = tg_ui_icon_named(live && *live->glyph ? live->glyph : decl[i]),
+                         .tone = live ? live->tone : TG_TONE_GREY, .count = live ? live->count : -1 };
+        p.level = live && p.glyph == TG_ICON_SIGNAL ? live->level : 0;
+        if (badge_slot_on(show, &p)) s->p[s->n++] = p;
     }
 }
 
 static inline int badge_same(const badge_state *a, const badge_state *b) {
     return a->n == b->n && !memcmp(a->p, b->p, sizeof a->p[0] * (size_t)a->n);
-}
-
-static inline int badge_slot_on(badge_show show, const badge_pill *p) {
-    return show == BADGE_SHOW_ALL || (show == BADGE_SHOW_ACTIVE && p->tone != TG_TONE_GREY);
 }
 
 static inline badge_show badge_show_of(const char *v) {

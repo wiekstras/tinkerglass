@@ -35,7 +35,7 @@ int main(void) {
             for (char *c = text; *c; c++)
                 if (*c == '|') *c = '\n';
             if (strcmp(text, "-")) tg_status_parse(text, &status);
-            badge_add(&st, (const char (*)[16])decl, nd, strcmp(text, "-") ? &status : NULL);
+            badge_add(&st, (const char (*)[16])decl, nd, strcmp(text, "-") ? &status : NULL, show);
             printf("pills=%d\n", st.n);
         } else if (!strncmp(line, "alive ", 6)) {
             /* alive <status, | for a new line> <tab> <stat text> */

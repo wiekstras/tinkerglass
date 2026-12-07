@@ -94,11 +94,18 @@ test("pills that do not fit are left out from the left", () => {
 });
 
 test("active shows only coloured pills; off shows none", () => {
-  assert.deepEqual(slots(["show active", net(JOINED), cast()]).x, [204, -1, -1]);
-  assert.deepEqual(slots(["show active", net(), cast()]).x, [-1, -1, -1]);
-  assert.deepEqual(slots(["show off", net(JOINED)]).x, [-1, -1]);
+  assert.deepEqual(slots(["show active", net(JOINED), cast()]).x, [204]);
+  assert.deepEqual(slots(["show active", net(), cast()]).x, []);
+  assert.deepEqual(slots(["show off", net(JOINED)]).x, []);
   const outside = px(["show active", net(JOINED)], Array.from({ length: 200 }, (_, x) => [x, 20] as [number, number]));
   assert.ok(outside.every((l) => l === "00000000"));
+});
+
+test("active: idle mods' grey pills take no slot from a coloured one", () => {
+  const s = slots(["show active", net(), net(), cast("pill=cast green 1")]);
+  assert.deepEqual([s.glyph, s.tone, s.x], [[CAST], [GREEN], [260 - 72]]);
+  assert.equal(run(["show active", net(), net(), cast("pill=cast green 1"), "shown 0 0"]).at(-1), "shown=1");
+  assert.equal(slots(["show all", net(), net(), cast("pill=cast green 1")]).glyph.length, 4, "all keeps the grey ones, up to the limit");
 });
 
 test("shown when there is a pill to show, no app lease and the UI not busy", () => {
