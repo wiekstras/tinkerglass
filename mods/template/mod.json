@@ -3,7 +3,7 @@
   "id": "template",
   "name": "Template",
   "version": "1.0.0",
-  "summary": "Starting point for new mods: a setting, a libc hook and a menu entry.",
+  "summary": "Starting point for new mods: a setting, a libc hook, a menu entry and a row on Home.",
   "license": "AGPL-3.0-or-later",
   "experimental": true,
   "default": false,
@@ -11,5 +11,6 @@
   "build": { "preload": { "src": ["template.c"], "cflags": ["-U_FORTIFY_SOURCE"] } },
   "config": {
     "watch_opens": { "type": "bool", "label": "Log opens of UI pictures", "default": false }
-  }
+  },
+  "home": { "glyph": "settings", "idle": "Not loaded", "hint": "Start it from the web app" }
 }

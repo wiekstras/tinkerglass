@@ -40,6 +40,7 @@
 #endif
 #include "bridge.h"
 #include "tg_contract.h"
+#include "tg_status.h"
 #include "waiting_h264.h"
 
 /* ---- options ------------------------------------------------------------ */
@@ -1086,13 +1087,19 @@ static void ready_write(void) {
         vlog("cannot write %s: %s", g_ready_path, strerror(errno));
         if (fd >= 0) unlink(tmp);
     }
+    /* Home's PC Display row (mod.json home, tg_status.h) */
+    char text[160];
+    snprintf(text, sizeof text, "pid=%d\ntone=green\nvalue=Serving a PC over USB\nshort=PC\nglyph=display\n", (int)getpid());
+    if (tg_status_store(tmp_path(TG_HOME_STATUS), text) < 0) vlog("cannot write the status: %s", strerror(errno));
 }
 static void ready_remove(void) {
     if (!g_ready_path[0]) return;
     char b[16] = {0};
     int fd = open(g_ready_path, O_RDONLY | O_CLOEXEC);
     if (fd >= 0) { (void)!read(fd, b, sizeof b - 1); close(fd); }
-    if (atoi(b) == (int)getpid()) unlink(g_ready_path);
+    if (atoi(b) != (int)getpid()) return;
+    unlink(g_ready_path);
+    unlink(tmp_path(TG_HOME_STATUS));
 }
 static int take_over(void) {
     int fd = open(tmp_path("tinkerglass.lock"), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
