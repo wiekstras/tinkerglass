@@ -42,7 +42,7 @@
 
 TG_MOD("core.menu");
 
-#define MAX_SLOTS 32
+#define MAX_SLOTS TG_LIMIT_MENU_ENTRIES   /* core.settings' Apps lists as many: every entry stays launchable */
 #define MAX_ARGS 16
 
 typedef void (*reload_fn)(void *self);

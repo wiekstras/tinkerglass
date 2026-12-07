@@ -40,7 +40,7 @@ typedef struct {
 static modset_t g_mods[MAX_MODS];
 static int g_nmods;
 
-#define MAX_APPS 16
+#define MAX_APPS TG_LIMIT_MENU_ENTRIES   /* the menu's mods have no other launch path */
 enum { APP_APP, APP_TOGGLE, APP_ACTION };
 typedef struct {
     const char *id, *label, *state;
@@ -239,7 +239,7 @@ static void storage_text(char *out, size_t n) {
 static void load_apps(void) {
     char p[TGC_PATH_MAX];
     tgc_join(p, sizeof p, TG_PATH_CURRENT, TG_FILE_MENU);
-    static char buf[16384];
+    static char buf[TG_LIMIT_MENU_ENTRIES * 1024];   /* core.menu reads lines of up to 1024 bytes */
     if (tgc_read(p, buf, sizeof buf) < 0) return;
     char *save = NULL;
     for (char *line = strtok_r(buf, "\n", &save); line && g_napps < MAX_APPS; line = strtok_r(NULL, "\n", &save)) {

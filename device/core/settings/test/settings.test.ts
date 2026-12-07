@@ -9,6 +9,7 @@ import { linuxC } from "../../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
 import { menuText, settingsText } from "../../../../host/core/src/plan.ts";
 import { validateManifest, type Manifest } from "../../../../host/core/src/manifest.ts";
+import { device } from "../../../../host/core/src/contract.ts";
 import type { BundleMod } from "../../../../host/core/src/bundle.ts";
 import { tmpdir } from "node:os";
 
@@ -423,6 +424,18 @@ test("Apps: a toggle is a switch that asks core.menu to run it; an app opens and
   assert.equal(of(last(r, `${APPS},BACK,BACK`), K.TOGGLE)[0].value, "1", "on while the program in its state file lives");
   run(r, `${APPS},OK`);
   assert.equal(launched(r), "pcdisplay.0\n");
+});
+
+test("Apps lists as many entries as core.menu holds: none is left without a launch path", () => {
+  const n = device.limits.menu_entries;
+  const many = validateManifest({
+    schema: 2, id: "many", name: "Many", version: "1", summary: "s", build: { bins: { app: { src: ["a.c"] } } },
+    menu: Array.from({ length: n }, (_, i) => ({ label: `App ${i}`, run: "app" })),
+  });
+  const r = withMenu(many);
+  assert.equal(of(last(r, `${APPS},BACK,BACK`), K.SUBMENU).length, n);
+  run(r, `${APPS},${Array(n - 1).fill("DOWN").join(",")},OK`);
+  assert.equal(launched(r), `many.${n - 1}\n`);
 });
 
 test("keys: the rail and the content stop at their ends; Right or OK enters, Left or Back leaves, Back on the rail closes", () => {
