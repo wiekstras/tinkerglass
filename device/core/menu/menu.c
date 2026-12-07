@@ -364,6 +364,7 @@ static void inject(void *self, void *menudata, int add_stock) {
 
     for (int i = 0; i < g_nslots; i++) {
         slot_t *s = &g_slots[i];
+        if (s->run[0] && strncmp(s->mod, "core.", 5)) continue;
         /* clone the template action; slot_obj → our slot, slot_fn → on_tap */
         if (tmpl[4]) memcpy(s->act_data, (void *)tmpl[4], 64);
         ((unsigned long *)s->act_data)[4] = (unsigned long)s;

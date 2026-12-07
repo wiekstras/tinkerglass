@@ -8,7 +8,7 @@
   "build": { "bins": { "tinkerglass_settings": { "src": ["settings.c"], "use": ["ui"] } } },
   "assets": ["assets/settings-icon.rgba"],
   "menu": [
-    { "label": "tinkerglass settings", "subtitle": "Settings of your mods", "icon": "assets/settings-icon.rgba",
+    { "label": "Tinkerglass", "subtitle": "Mods and settings", "icon": "assets/settings-icon.rgba",
       "run": "tinkerglass_settings", "priority": 100 }
   ]
 }

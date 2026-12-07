@@ -1,6 +1,6 @@
 # Button sounds (`sounds`)
 
-Choose how the goggles' buttons sound: More → tinkerglass settings → Button sounds.
+Choose how the goggles' buttons sound: More → Tinkerglass → Settings → Button sounds.
 
 | Choice | Move | Select | Back |
 |---|---|---|---|

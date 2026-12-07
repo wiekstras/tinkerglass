@@ -12,7 +12,7 @@
 typedef struct {
     uint8_t *blob;
     size_t size;
-    int px, line_h, ascent, count;
+    int line_h, count;
     const uint8_t *table, *data;
 } ui_font;
 
@@ -47,8 +47,8 @@ struct tg_ui {
     pthread_mutex_t mu;
     uint32_t pushed;
     int dump_n;                      /* host builds */
-    const char *note;                /* tg_ui_note, for the next screen */
-    int note_failed;                 /* red, not the accent */
+    int row_box[4];                  /* the selected row of the last tg_ui_pane */
+    int row_box_ok;
 };
 
 void ui_log(tg_ui *ui, char level, const char *fmt, ...) __attribute__((format(printf, 3, 4)));

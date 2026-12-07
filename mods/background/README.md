@@ -1,6 +1,6 @@
 # Background (`background`)
 
-Chooses the home screen (idle) background of the goggles: More → tinkerglass settings → Background.  Fresh installs show the tinkerglass background.
+Chooses the home screen (idle) background of the goggles: More → Tinkerglass → Settings → Background.  Fresh installs show the tinkerglass background.
 DJI's screensaver is left as it is: it changes pictures while the goggles are worn but idle.
 
 | Background | What it is |

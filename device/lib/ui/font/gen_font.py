@@ -2,7 +2,7 @@
 # Render the UI fonts into small glyph atlases (.tgf) the goggles read with no
 # font engine. Run after changing sizes or glyphs; the outputs are committed:
 #   python3 device/lib/ui/font/gen_font.py
-# Needs Pillow. Fonts: Atkinson Hyperlegible (SIL OFL 1.1, see OFL.txt).
+# Needs Pillow. Fonts: Atkinson Hyperlegible and Atkinson Hyperlegible Mono (SIL OFL 1.1, see OFL.txt).
 #
 # .tgf, little-endian:
 #   "TGF1", u16 size_px, u16 line_h, u16 ascent, u16 count, u32 reserved
@@ -16,15 +16,21 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = Path(__file__).resolve().parent
-FACES = {"regular": "AtkinsonHyperlegible-Regular.ttf", "bold": "AtkinsonHyperlegible-Bold.ttf"}
+# face -> (file, variable-font instance or None)
+FACES = {"regular": ("AtkinsonHyperlegible-Regular.ttf", None), "bold": ("AtkinsonHyperlegible-Bold.ttf", None),
+         "mono": ("AtkinsonHyperlegibleMono.ttf", b"Regular")}
 # name -> (face, size in px)
-FONTS = {"body": ("regular", 34), "strong": ("bold", 34), "small": ("regular", 26), "title": ("bold", 52)}
+FONTS = {"body": ("regular", 34), "strong": ("bold", 34), "small": ("regular", 26), "title": ("bold", 52),
+         "mono": ("mono", 26)}
 EXTRA = "·…–—‹›°×"
 CHARS = [chr(c) for c in range(32, 127)] + list(EXTRA)
 
 
 def build(face: str, px: int) -> bytes:
-    font = ImageFont.truetype(str(HERE / FACES[face]), px)
+    file, instance = FACES[face]
+    font = ImageFont.truetype(str(HERE / file), px)
+    if instance:
+        font.set_variation_by_name(instance)
     ascent, descent = font.getmetrics()
     table, data = [], bytearray()
     for ch in CHARS:

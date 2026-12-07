@@ -334,9 +334,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ===================================================================
-Atkinson Hyperlegible 1.006 (fonts, device/lib/ui/font; mods/osd_fonts)
+Atkinson Hyperlegible 1.006 (fonts, device/lib/ui/font; mods/osd_fonts) and
+Atkinson Hyperlegible Mono (device/lib/ui/font, the log screen)
 ===================================================================
 Copyright 2020 Braille Institute of America, Inc.
+Copyright 2020-2024 The Atkinson Hyperlegible Mono Project Authors
+(https://github.com/googlefonts/atkinson-hyperlegible-next-mono)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

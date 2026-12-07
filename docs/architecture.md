@@ -117,7 +117,8 @@ Options considered for each piece of shared infrastructure:
 Result:
 
 - **`core.menu`** (`device/core/menu`). Entries come from mod manifests (`menu` blocks): the
-  host writes them to the version's `menu` file, `core.menu` reads it at start. App mods
+  host writes them to the version's `menu` file, `core.menu` reads it at start; only core
+  entries go into DJI's More menu, the mods' are in the Tinkerglass console. App mods
   therefore need no `.so` at all. A tap starts the mod's binary with `posix_spawn` and `setsid`,
   no shell string. Mods that need dynamic entries call the `menu` service. `Postreload` is
   resolved by name (`MxBindableAbstractMenu_Postreload`), not by vtable slot, and there is no
@@ -136,6 +137,15 @@ Result:
   background layer's opacity, set to 0 and back: never its visibility, which the UI reads back as
   state; hiding the layer moved the UI's key focus to it and could leave the UI blank), and
   screenshots on request (`run/display/screencap.req`).
+  It also draws the status pills (`badge.h`): a card left of DJI's bottom readouts, as tall as
+  their icons (`contract/device.json` `status_badge`), with the pills the mods declare
+  (`home.pills` in mod.json, [mods.md](mods.md#home)) in Home order. Each pill is a `pill=` line
+  of the mod's status file while its writer lives, else the declared glyph in grey. A grey pill is
+  a muted outline, a coloured one a solid fill with dark ink. core.display's own `status_icons`
+  setting picks all of them (default), only the coloured ones, or none. The worker reads the
+  status files once per `poll_ms`; only a change posts a new card to the UI thread, which replaces
+  a disabled group (never focused, takes no keys) in the UI's root and restacks an open popup
+  above it. It is hidden while an app holds the GUI lease or the UI is busy.
 
 ### Failure handling: fall back to stock, name the suspect
 
@@ -335,14 +345,28 @@ tinkerglass settings app, the web app's form for a mod's `config` stays as the f
 | Changes to DJI's own screens | only entries in DJI's menus (`core.menu`) and narrow hooks (`background`) | patching DJI's widget objects per mod breaks with every firmware and takes the stock UI down with it |
 
 Implemented: `device/lib/ui` (`tg_ui.h`; a program opts in with `"use": ["ui"]`) and the
-settings app `core.settings` (More → tinkerglass settings; `background` is the sample with two choices, one
-of them live). The host writes the settings schema into the installed version (`settings`), the app
-saves to `config/<id>.conf` and, after a change, asks `tgd` to reload the UI (`run/reload.req`).
-A setting marked `"live"` in `mod.json` skips the reload: its mod notices the change itself, so a
-choice can be heard or seen at once. The list ends with what acts on tinkerglass itself, not on a
-mod's settings: reboot the goggles, stop the mods until the next power-on (`run/stop.req`), and
-turn tinkerglass off for good (the kill switch, `state/disabled`, then the same stop). All three
-end the app; the session does the rest.
+settings app `core.settings` (More → Tinkerglass, the only entry tinkerglass adds there). It is a
+console with a rail of five categories: Home (read-only status: cards, a row per mod that
+declares one, devices and viewers, recent errors: [mods.md](mods.md#home)), Apps (the mods' menu
+entries by their `kind`), Settings (a page per mod), Logs (tinkerglass.log and the logs mods
+declare, in Atkinson Hyperlegible Mono with INF/WRN/ERR badges, warnings and errors by default) and
+System (reboot, stop, off: buttons that ask first). It opens on the rail at the last category.
+Up/Down stop at the ends. Right or OK enters a category; Left or Back returns to the rail; Back
+on the rail closes. In a mod's editor Left/Right adjust a field and Back returns to Settings.
+The rail's LIVE footer shows the mods that declare a `footer`. The host writes the
+settings schema into the installed version (`settings`). A setting marked `"live"` in `mod.json`
+is saved to `config/<id>.conf` as it changes and its mod notices the change itself, so a choice
+(a sound, a background, an OSD font) is heard or seen at once. The others are staged until Back or
+Apply; only pages with such settings have an Apply bar. On closing, the console requests a UI
+reload (`run/reload.req`) if a staged write required one. System acts on tinkerglass itself: reboot the goggles, stop
+the mods until the next power-on (`run/stop.req`), and turn tinkerglass off for good (the kill
+switch, `state/disabled`, then the same stop). All three end the app; the session does the rest.
+
+The console caches bounded log tails by inode, size and modification time. An unchanged poll
+doesn't parse the logs or repaint the pane. Stock-UI pills use a separate worker: it samples
+status files on the contract poll interval and checks that their writers still live. Only a
+change to the visible pills needs a bitmap update on the UI thread; the frame-push hook does
+no badge work.
 
 ### Settings: one schema, one writer
 

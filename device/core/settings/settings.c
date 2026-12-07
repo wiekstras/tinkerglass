@@ -1,25 +1,16 @@
-/*
- * tinkerglass_settings — the goggles' settings screen for every installed mod.
- *
- * Reads the settings schema the host wrote into the installed version
- * (current/settings, from each mod's config in mod.json), shows the mods and
- * their settings with tg_ui, and saves every change to config/<id>.conf at
- * once, through the writer every client shares (tgc_cfg_set). When something changed, leaving asks tgd to reload the UI
- * (run/reload.req), so the mods read their new settings; settings marked live
- * are picked up by their mod at once and need no reload.
- *
- * Numbers (int settings) are sliders: left/right step by the setting's step. Toggles say ON or
- * OFF next to the switch; every saved change shows "Saved" on the title line for a moment.
- * Buttons: up/down choose, left/right change, OK toggles or steps, back goes
- * back (and closes from the first page), back held closes from anywhere.
- * SPDX-License-Identifier: AGPL-3.0-or-later
- */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
+#include "tg_status.h"
 #include "tg_ui.h"
 #include "tgc.h"
 
@@ -27,15 +18,21 @@
 #define MAX_FIELDS 32
 #define MAX_OPTS 12
 #define TXT 64
+#define LOG_LINES 64
+#define TAIL_BYTES 32768
+#define MAX_COMPONENTS 24
+#define MAX_ROWS (TG_HOME_SOURCES + 2 + LOG_LINES)
+
+static int split(char *s, char sep, char **out, int max);
 
 typedef struct {
-    char type[8], key[40], def[TXT], label[TXT], value[TXT], unit[12], shown[TXT];
-    char opt[MAX_OPTS][TXT];
-    int nopt, min, max, step, live;
+    const char *key, *label, *def, *unit, *opt[MAX_OPTS];
+    char value[TGC_CFG_VALUE], orig[TGC_CFG_VALUE];
+    int kind, nopt, min, max, step, live;
 } field_t;
 
 typedef struct {
-    char id[TXT], name[TXT];
+    const char *id, *name;
     field_t f[MAX_FIELDS];
     int nf;
 } modset_t;
@@ -43,7 +40,225 @@ typedef struct {
 static modset_t g_mods[MAX_MODS];
 static int g_nmods;
 
-/* split s at tabs in place; returns the number of fields */
+#define MAX_APPS 16
+enum { APP_APP, APP_TOGGLE, APP_ACTION };
+typedef struct {
+    const char *id, *label, *state;
+    int kind, on, want;
+    int64_t until;
+} app_t;
+static app_t g_apps[MAX_APPS];
+static int g_napps;
+
+typedef struct {
+    const char *label, *glyph, *idle, *hint, *footer;
+    char path[TGC_PATH_MAX];
+    struct stat file;
+    int order, card, live;
+    tg_status st;
+} home_t;
+static home_t g_home[MAX_MODS];
+static int g_nhome;
+
+typedef struct { ino_t ino; off_t offset; } line_id;
+typedef struct {
+    line_id id;
+    int src, level;
+    char stamp[25], comp[40];
+    const char *msg;
+} log_line;
+
+typedef struct {
+    const char *label;
+    char path[TGC_PATH_MAX], tail[TAIL_BYTES + 2];
+    struct stat file;
+    off_t start;
+    int len, errors, nrecent;
+    log_line recent[TG_HOME_ERRORS];
+} source_t;
+static source_t g_sources[TG_HOME_SOURCES];
+static int g_nsources;
+
+static const uint32_t TONE_DOT[] = { TG_UI_DOT_GREY, TG_UI_DOT_GREEN, TG_UI_DOT_AMBER, TG_UI_DOT_RED, TG_UI_DOT_BLUE };
+
+#define REFRESH_MS 1500
+#define PENDING_MS 400
+#define WANT_MS 8000
+#define NOTE_MS 1500
+
+static char g_str[2 * MAX_ROWS + 16][256];
+static size_t g_strn;
+static int g_error_total, g_nerr;
+static log_line g_errors[TG_HOME_ERRORS];
+
+static const char *strf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static const char *strf(const char *fmt, ...) {
+    if (g_strn == sizeof g_str / sizeof g_str[0]) return "";
+    char *b = g_str[g_strn++];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof g_str[0], fmt, ap);
+    va_end(ap);
+    return b;
+}
+
+static int run_read(const char *rel, char *out, size_t n) {
+    char p[TGC_PATH_MAX];
+    tgc_join(p, sizeof p, TG_PATH_RUN, rel);
+    return tgc_read(p, out, n) >= 0;
+}
+
+/* Include the preceding delimiter, so a tail starting on a line boundary keeps that line. */
+static int read_tail(source_t *s) {
+    int fd = open(s->path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) < 0) { close(fd); return -1; }
+    off_t start = st.st_size > TAIL_BYTES ? st.st_size - TAIL_BYTES - 1 : 0;
+    ssize_t n;
+    do n = pread(fd, s->tail, sizeof s->tail - 1, start); while (n < 0 && errno == EINTR);
+    close(fd);
+    if (n < 0) return -1;
+    s->file = st;
+    s->start = start;
+    s->tail[n] = 0;
+    if (start) {
+        char *nl = memchr(s->tail, '\n', (size_t)n);
+        size_t skip = nl ? (size_t)(nl + 1 - s->tail) : (size_t)n;
+        s->start += (off_t)skip;
+        n -= (ssize_t)skip;
+        memmove(s->tail, s->tail + skip, (size_t)n + 1);
+    }
+    for (int i = 0; i < n; i++) if (s->tail[i] == '\n') s->tail[i] = 0;
+    return (int)n;
+}
+
+static int toggle_on(const app_t *a) {
+    char b[1024];
+    if (!run_read(a->state, b, sizeof b)) return 0;
+    tg_status s;
+    tg_status_parse(b, &s);
+    if (!s.pid) s.pid = strtol(b, NULL, 10);
+    return s.pid > 1 && tg_status_writer_alive(&s);
+}
+
+static const char *run_name(const char *id) {
+    return !strncmp(id, "core.", 5) ? id + 5 : id;
+}
+
+static void sort_home(void) {
+    for (int i = 1; i < g_nhome; i++)
+        for (int j = i; j > 0 && g_home[j - 1].order > g_home[j].order; j--) {
+            home_t t = g_home[j];
+            g_home[j] = g_home[j - 1];
+            g_home[j - 1] = t;
+        }
+}
+
+static int refresh_home(void) {
+    int changed = 0;
+    for (int i = 0; i < g_nhome; i++) {
+        home_t *h = &g_home[i];
+        int updated = tg_status_load(h->path, &h->file, &h->st);
+        int live = updated >= 0 && tg_status_writer_alive(&h->st);
+        changed |= live != h->live || (live && updated);
+        h->live = live;
+    }
+    return changed;
+}
+
+static int home_icon(const home_t *h) {
+    int icon = tg_ui_icon_named(h->live && *h->st.glyph ? h->st.glyph : h->glyph);
+    return icon ? icon : TG_ICON_SETTINGS;
+}
+
+static void source_add(const char *label, const char *mod, const char *file) {
+    if (g_nsources >= TG_HOME_SOURCES) return;
+    source_t *s = &g_sources[g_nsources++];
+    char rel[2 * TXT + 2];
+    s->label = label;
+    snprintf(rel, sizeof rel, "%s/%s", run_name(mod), file);
+    tgc_join(s->path, sizeof s->path, TG_PATH_RUN, rel);
+}
+
+#define HOME_DEVICES (MAX_MODS * TG_HOME_PEERS)
+
+typedef struct {
+    const char *addr, *name, *what;
+    int device, viewer;
+} conn_t;
+
+static conn_t g_conn[HOME_DEVICES];
+static int g_nconn;
+
+/* every live status's devices and viewers, one row per address */
+static void home_conns(void) {
+    g_nconn = 0;
+    for (int i = 0; i < g_nhome; i++) {
+        if (!g_home[i].live) continue;
+        for (int k = 0; k < g_home[i].st.npeer; k++) {
+            const tg_status_peer *p = &g_home[i].st.peer[k];
+            conn_t *c = NULL;
+            for (int j = 0; j < g_nconn && !c; j++) if (!strcmp(g_conn[j].addr, p->addr)) c = &g_conn[j];
+            if (!c) {
+                if (g_nconn >= HOME_DEVICES) continue;
+                c = &g_conn[g_nconn++];
+                memset(c, 0, sizeof *c);
+                c->addr = p->addr;
+            }
+            if (p->viewer) {
+                c->viewer = 1;
+                c->what = p->name;
+            } else {
+                c->device = 1;
+                if (*p->name) c->name = p->name;
+            }
+        }
+    }
+}
+
+static void uptime_text(char *out, size_t n) {
+    char p[TGC_PATH_MAX], b[64];
+    out[0] = 0;
+    if (tgc_read(tgc_path(p, sizeof p, "/proc/uptime"), b, sizeof b) < 0) return;
+    long t = (long)atof(b), d = t / 86400, h = (t % 86400) / 3600, m = (t % 3600) / 60;
+    if (d) snprintf(out, n, "Up %ldd %ldh", d, h);
+    else if (h) snprintf(out, n, "Up %ldh %ldm", h, m);
+    else snprintf(out, n, "Up %ldm", m);
+}
+
+static void storage_text(char *out, size_t n) {
+    char p[TGC_PATH_MAX];
+    struct statvfs v;
+    out[0] = 0;
+    if (statvfs(tgc_path(p, sizeof p, TG_PATH_DATA_ROOT), &v) < 0 || !v.f_blocks) return;
+    unsigned long long used = v.f_blocks - v.f_bfree;
+    snprintf(out, n, "data %llu%% used", used * 100 / v.f_blocks);
+}
+
+static void load_apps(void) {
+    char p[TGC_PATH_MAX];
+    tgc_join(p, sizeof p, TG_PATH_CURRENT, TG_FILE_MENU);
+    static char buf[16384];
+    if (tgc_read(p, buf, sizeof buf) < 0) return;
+    char *save = NULL;
+    for (char *line = strtok_r(buf, "\n", &save); line && g_napps < MAX_APPS; line = strtok_r(NULL, "\n", &save)) {
+        char *t[9];
+        int n = split(line, '\t', t, 9);
+        if (n < 7 || !strncmp(t[0], "core.", 5)) continue;
+        const char *kind = n >= 8 ? t[7] : "app";
+        if (!strcmp(kind, "hidden")) continue;
+        app_t *a = &g_apps[g_napps];
+        a->kind = !strcmp(kind, "toggle") && n >= 9 && *t[8] && !strstr(t[8], "..") ? APP_TOGGLE
+                : !strcmp(kind, "action") ? APP_ACTION : APP_APP;
+        a->id = t[0];
+        a->label = t[2];
+        if (a->kind == APP_TOGGLE) a->state = t[8];
+        a->want = -1;
+        g_napps++;
+    }
+}
+
 static int split(char *s, char sep, char **out, int max) {
     int n = 0;
     while (n < max) {
@@ -56,7 +271,31 @@ static int split(char *s, char sep, char **out, int max) {
     return n;
 }
 
-static void copy(char *dst, const char *src) { snprintf(dst, TXT, "%s", src); }
+static int integer(const char *s) {
+    long v = strtol(s, NULL, 10);
+    return v < INT_MIN ? INT_MIN : v > INT_MAX ? INT_MAX : (int)v;
+}
+
+static void add_field(modset_t *m, char **t, int n) {
+    if (m->nf == MAX_FIELDS) return;
+    field_t f = { .key = t[2], .def = t[3], .label = t[4], .unit = "" };
+    if (!strcmp(t[0], "bool")) f.kind = TG_ITEM_TOGGLE;
+    else if (!strcmp(t[0], "enum") && n >= 6) {
+        char *opts[MAX_OPTS];
+        f.nopt = split(t[5], '|', opts, MAX_OPTS);
+        for (int i = 0; i < f.nopt; i++) f.opt[i] = opts[i];
+        f.kind = f.nopt > 6 ? TG_ITEM_PICKER : TG_ITEM_CHOICE;
+    } else if (!strcmp(t[0], "int") && n >= 6) {
+        char *opts[4];
+        int k = split(t[5], '|', opts, 4);
+        if (k < 3) return;
+        f.kind = TG_ITEM_SLIDER;
+        f.min = integer(opts[0]); f.max = integer(opts[1]); f.step = integer(opts[2]);
+        if (f.min >= f.max || f.step <= 0) return;
+        if (k == 4) f.unit = opts[3];
+    } else return;
+    m->f[m->nf++] = f;
+}
 
 static int load_schema(void) {
     char p[TGC_PATH_MAX];
@@ -65,83 +304,78 @@ static int load_schema(void) {
     if (tgc_read(p, buf, sizeof buf) < 0) return -1;
     char *save = NULL;
     modset_t *m = NULL;
+    home_t *home = NULL;
+    const char *id = NULL, *name = NULL;
     for (char *line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
         char *t[8];
         int n = split(line, '\t', t, 8);
-        if (!strcmp(t[0], "live") && m && n >= 3 && !strcmp(t[1], m->id)) {
+        if (!strcmp(t[0], "mod") && n >= 3) {
+            id = t[1]; name = t[2]; m = NULL; home = NULL;
+            continue;
+        }
+        if (!id || n < 2 || strcmp(t[1], id)) continue;
+        if (!strcmp(t[0], "home") && n >= 8 && g_nhome < MAX_MODS) {
+            home = &g_home[g_nhome++];
+            *home = (home_t){ .order = integer(t[2]), .glyph = t[3], .label = t[5], .idle = t[6], .hint = t[7] };
+            char rel[2 * TXT + 2];
+            snprintf(rel, sizeof rel, "%s/%s", run_name(id), t[4]);
+            tgc_join(home->path, sizeof home->path, TG_PATH_RUN, rel);
+        } else if (!strcmp(t[0], "card") && home) home->card = 1;
+        else if (!strcmp(t[0], "footer") && home && n >= 3) home->footer = t[2];
+        else if (!strcmp(t[0], "log") && home && n >= 4) source_add(t[2], id, t[3]);
+        else if (!strcmp(t[0], "live") && m && n >= 3) {
             for (int i = 0; i < m->nf; i++) if (!strcmp(m->f[i].key, t[2])) m->f[i].live = 1;
-        } else if (!strcmp(t[0], "mod") && n >= 3 && g_nmods < MAX_MODS) {
-            m = &g_mods[g_nmods++];
-            copy(m->id, t[1]);
-            copy(m->name, t[2]);
-        } else if (m && n >= 5 && !strcmp(t[1], m->id) && m->nf < MAX_FIELDS &&
-                   (!strcmp(t[0], "bool") || !strcmp(t[0], "enum") || !strcmp(t[0], "int"))) {
-            field_t *f = &m->f[m->nf++];
-            snprintf(f->type, sizeof f->type, "%s", t[0]);
-            snprintf(f->key, sizeof f->key, "%s", t[2]);
-            copy(f->def, t[3]);
-            copy(f->label, t[4]);
-            copy(f->value, f->def);
-            if (n >= 6) {
-                char *o[MAX_OPTS];
-                int k = split(t[5], '|', o, MAX_OPTS);
-                if (!strcmp(f->type, "enum")) {
-                    for (int i = 0; i < k; i++) copy(f->opt[i], o[i]);
-                    f->nopt = k;
-                } else if (k >= 3) {
-                    f->min = atoi(o[0]); f->max = atoi(o[1]); f->step = atoi(o[2]);
-                    if (k >= 4) snprintf(f->unit, sizeof f->unit, "%s", o[3]);
-                }
+        } else if (n >= 5 && (m || g_nmods < MAX_MODS)) {
+            modset_t *dst = m ? m : &g_mods[g_nmods];
+            add_field(dst, t, n);
+            if (!m && dst->nf) {
+                m = dst; m->id = id; m->name = name;
+                g_nmods++;
             }
-            if (!strcmp(f->type, "int") && f->step <= 0) { f->min = 0; f->max = 100; f->step = 1; }
         }
     }
     return 0;
 }
 
-/* the values as stored, checked, defaults filled in (the same reader as the mods' cfg_get) */
 static void load_values(modset_t *m) {
     for (int i = 0; i < m->nf; i++) {
-        char v[TGC_CFG_VALUE];
-        if (tgc_cfg_get(m->id, m->f[i].key, v, sizeof v) >= 0) copy(m->f[i].value, v);
+        field_t *f = &m->f[i];
+        if (tgc_cfg_get(m->id, f->key, f->value, sizeof f->value) < 0)
+            snprintf(f->value, sizeof f->value, "%s", f->def);
+        strcpy(f->orig, f->value);
     }
 }
 
-/* Store one field through the shared writer (checked, merged, atomic). */
-static int save_value(const modset_t *m, const field_t *f) {
-    const char *k = f->key, *v = f->value;
-    return tgc_cfg_set(m->id, 1, &k, &v, NULL, NULL, 0);
+static int save_mod(modset_t *m, int *reload) {
+    const char *k[MAX_FIELDS], *v[MAX_FIELDS];
+    int n = 0;
+    for (int i = 0; i < m->nf; i++)
+        if (strcmp(m->f[i].value, m->f[i].orig)) {
+            k[n] = m->f[i].key; v[n++] = m->f[i].value;
+        }
+    if (!n || tgc_cfg_set(m->id, n, k, v, reload, NULL, 0) < 0) return n ? -1 : 0;
+    for (int i = 0; i < m->nf; i++) strcpy(m->f[i].orig, m->f[i].value);
+    return 0;
 }
 
-/* step a field: dir -1/+1; OK on a toggle flips it */
 static void change(field_t *f, int dir) {
-    if (!strcmp(f->type, "bool")) {
-        copy(f->value, f->value[0] == '1' ? "0" : "1");
-    } else if (!strcmp(f->type, "enum") && f->nopt) {
+    if (f->kind == TG_ITEM_TOGGLE) {
+        strcpy(f->value, f->value[0] == '1' ? "0" : "1");
+    } else if (f->nopt) {
         int cur = 0;
         for (int i = 0; i < f->nopt; i++) if (!strcmp(f->opt[i], f->value)) cur = i;
         cur = (cur + dir + f->nopt) % f->nopt;
-        copy(f->value, f->opt[cur]);
-    } else if (!strcmp(f->type, "int")) {
-        int v = atoi(f->value) + dir * f->step;
+        snprintf(f->value, sizeof f->value, "%s", f->opt[cur]);
+    } else if (f->kind == TG_ITEM_SLIDER) {
+        int64_t v = (int64_t)integer(f->value) + (int64_t)dir * f->step;
         if (v < f->min) v = f->min;
         if (v > f->max) v = f->max;
-        snprintf(f->value, TXT, "%d", v);
+        snprintf(f->value, sizeof f->value, "%d", (int)v);
     }
 }
 
-/* The list ends with what acts on tinkerglass itself, not on a mod's settings: the session stops
- * for this power-on, or for good (the kill switch), or the goggles restart. All three end this
- * app: the session stops it with the rest. */
 enum { ACT_NONE = -1, ACT_REBOOT, ACT_STOP, ACT_OFF };
-#define ACTIONS 3
 
-#define HINT_MODS "Up/Down  choose   ·   OK  open   ·   Back  close"
-#define HINT_FIELDS "Up/Down  choose   ·   Left/Right  change   ·   Back  done"
-#define NOTE_MS 1500               /* how long "Saved" shows after a change */
-
-/* Ask the session (the file it watches; the settings app runs in the session's domain, so it
- * may read and write its run dir): 1 written. */
 static int request(const char *dir, const char *file, const char *what) {
     char p[TGC_PATH_MAX];
     tgc_join(p, sizeof p, dir, file);
@@ -153,133 +387,586 @@ static int request(const char *dir, const char *file, const char *what) {
     return 1;
 }
 
+static int launch_id(const char *id) {
+    char p[TGC_PATH_MAX], line[TXT + 2];
+    tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_LAUNCH_REQ);
+    int len = snprintf(line, sizeof line, "%s\n", id);
+    if (len < 0 || (size_t)len >= sizeof line || tgc_write_atomic(p, line, (size_t)len, 0644) < 0) {
+        tgc_log('E', "settings", "cannot request %s: %s", id, strerror(errno));
+        return 0;
+    }
+    return 1;
+}
+
+static void toggle_app(app_t *a) {
+    if (a->want >= 0 || !launch_id(a->id)) return;
+    a->want = !a->on;
+    a->until = tgc_mono_ms() + WANT_MS;
+}
+
+enum { TAB_HOME, TAB_APPS, TAB_MODS, TAB_LOGS, TAB_SYSTEM, NTABS };
+
+typedef struct { tg_ui_item it[MAX_ROWS]; int n, first_line; } frame_t;
+
+static void add(frame_t *f, tg_ui_item it) {
+    if (f->n < MAX_ROWS) f->it[f->n++] = it;
+}
+
+static const char *field_value(const field_t *f) {
+    if (f->kind == TG_ITEM_TOGGLE) return f->value[0] == '1' ? "on" : "off";
+    return *f->unit ? strf("%s%s%s", f->value, strcmp(f->unit, "%") ? " " : "", f->unit) : f->value;
+}
+
+static int mod_changes(const modset_t *m) {
+    int n = 0;
+    for (int i = 0; i < m->nf; i++) if (strcmp(m->f[i].value, m->f[i].orig)) n++;
+    return n;
+}
+
+static const char *change_preview(const modset_t *m) {
+    for (int i = 0; i < m->nf; i++) {
+        const field_t *f = &m->f[i];
+        if (!strcmp(f->value, f->orig)) continue;
+        if (f->kind == TG_ITEM_TOGGLE)
+            return strf("%s  %s › %s", f->label, f->orig[0] == '1' ? "ON" : "OFF", f->value[0] == '1' ? "ON" : "OFF");
+        return strf("%s  %s › %s", f->label, f->orig, f->value);
+    }
+    return NULL;
+}
+
+static const char *mod_preview(const modset_t *m) {
+    const field_t *f = m->f;
+    if (m->nf == 1) return strf("%s %s", f[0].label, field_value(&f[0]));
+    return strf("%s %s  ·  %s %s", f[0].label, field_value(&f[0]), f[1].label, field_value(&f[1]));
+}
+
+static const char *home_value(const home_t *h) {
+    const char *value = h->live ? h->st.value : h->idle;
+    const char *detail = h->live ? h->st.detail : h->hint;
+    if (!*value) return detail;
+    return *detail ? strf("%s  ·  %s", value, detail) : value;
+}
+
+static void build_home(frame_t *f) {
+    int cards = 0;
+    for (int i = 0; i < g_nhome && cards < TG_HOME_CARDS; i++) {
+        const home_t *h = &g_home[i];
+        if (!h->card) continue;
+        cards++;
+        add(f, (tg_ui_item){ .label = h->label, .kind = TG_ITEM_HERO, .icon = home_icon(h),
+                                       .value = h->live ? h->st.value : h->idle,
+                                       .detail = h->live ? h->st.detail : h->hint,
+                                       .dot = TONE_DOT[h->live ? h->st.tone : TG_TONE_GREY],
+                                       .tag = h->live && *h->st.tag ? h->st.tag : NULL,
+                                       .level = h->live ? h->st.level : 0 });
+    }
+
+    add(f, (tg_ui_item){ .label = "STATUS", .kind = TG_ITEM_HEADER });
+    for (int i = 0; i < g_nhome && i < TG_HOME_MODS; i++) {
+        const home_t *h = &g_home[i];
+        add(f, (tg_ui_item){ .label = h->label, .kind = TG_ITEM_LIVE, .icon = home_icon(h),
+                                       .level = h->live ? h->st.level : 0, .value = home_value(h),
+                                       .dot = h->live ? TONE_DOT[h->st.tone] : TG_UI_DOT_GREY });
+    }
+    if (g_nhome > TG_HOME_MODS) {
+        int more = g_nhome - TG_HOME_MODS;
+        add(f, (tg_ui_item){ .label = strf("%d more mod%s", more, more == 1 ? "" : "s"), .kind = TG_ITEM_NOTE });
+    }
+    if (!g_nhome)
+        add(f, (tg_ui_item){ .label = "No mod reports a status", .kind = TG_ITEM_NOTE });
+
+    home_conns();
+    int devices = 0, watching = 0;
+    for (int i = 0; i < g_nconn; i++) {
+        devices += g_conn[i].device;
+        watching += g_conn[i].viewer;
+    }
+    if (g_nconn) {
+        add(f, (tg_ui_item){ .label = strf("DEVICES & VIEWERS  ·  %d device%s  ·  %d watching%s", devices,
+                                                      devices == 1 ? "" : "s", watching,
+                                                      g_nconn > TG_HOME_DEVICES ? strf("  ·  +%d more", g_nconn - TG_HOME_DEVICES) : ""),
+                                       .kind = TG_ITEM_HEADER });
+        for (int i = 0; i < g_nconn && i < TG_HOME_DEVICES; i++) {
+            conn_t *c = &g_conn[i];
+            add(f, (tg_ui_item){ .label = c->addr, .kind = TG_ITEM_ROW,
+                                           .value = c->name ? c->name : c->viewer ? "a PC or phone" : "a device",
+                                           .icon = c->viewer ? TG_ICON_CAST : TG_ICON_PERSON,
+                                           .dot = c->viewer ? TG_UI_DOT_GREEN : TG_UI_DOT_BLUE,
+                                           .tag = c->viewer ? (*c->what ? c->what : "watching") : NULL });
+        }
+    }
+    add(f, (tg_ui_item){ .label = "RECENT ERRORS", .kind = TG_ITEM_HEADER });
+    if (!g_nerr)
+        add(f, (tg_ui_item){ .label = "No errors in the log", .kind = TG_ITEM_NOTE });
+    f->first_line = f->n;
+    for (int i = 0; i < g_nerr; i++) {
+        const log_line *l = &g_errors[i];
+        add(f, (tg_ui_item){ .kind = TG_ITEM_ALERT, .label = *l->comp ? strf("%s  ·  %s", l->comp, l->msg) : l->msg,
+                             .value = *l->stamp ? strf("%.8s", l->stamp + 11) : NULL });
+    }
+}
+
+static void build_apps(frame_t *f) {
+    if (!g_napps) add(f, (tg_ui_item){ .label = "No apps", .kind = TG_ITEM_NOTE });
+    for (int i = 0; i < g_napps; i++) {
+        app_t *a = &g_apps[i];
+        if (a->kind == APP_TOGGLE) {
+            int on = a->want >= 0 ? a->want : a->on;
+            add(f, (tg_ui_item){ .label = a->label, .kind = TG_ITEM_TOGGLE, .value = on ? "1" : "0",
+                                 .detail = a->want < 0 ? NULL : on ? "Starting…" : "Stopping…",
+                                 .dot = a->want >= 0 ? TG_UI_DOT_AMBER : 0 });
+        } else {
+            add(f, (tg_ui_item){ .label = a->label, .kind = a->kind == APP_ACTION ? TG_ITEM_ACTION : TG_ITEM_SUBMENU });
+        }
+    }
+}
+
+static void build_mods(frame_t *f) {
+    if (!g_nmods) add(f, (tg_ui_item){ .label = "No settings", .kind = TG_ITEM_NOTE });
+    for (int i = 0; i < g_nmods; i++) {
+        modset_t *m = &g_mods[i];
+        add(f, (tg_ui_item){ .label = m->name, .detail = mod_preview(m), .value = strf("%d", m->nf), .kind = TG_ITEM_SUBMENU });
+    }
+}
+
+static const struct { const char *label, *question, *consequence, *ok; int danger; } actions[] = {
+    { "Reboot goggles", "Reboot the goggles?", "The mods start again after the reboot.", "Reboot", 1 },
+    { "Stop mods", "Stop the mods?", "Until the next power-on. Settings stay.", "Stop", 0 },
+    { "Turn tinkerglass off", "Turn tinkerglass off?", "Also at power-on, until you turn it on from the PC.", "Turn off", 1 },
+};
+
+static void build_page(frame_t *f, const modset_t *m) {
+    int staged = 0;
+    for (int i = 0; i < m->nf; i++) {
+        const field_t *fd = &m->f[i];
+        staged |= !fd->live;
+        add(f, (tg_ui_item){ .label = fd->label, .kind = fd->kind,
+                             .tag = strcmp(fd->value, fd->orig) ? "edited" : fd->live ? "live" : NULL,
+                             .value = fd->kind == TG_ITEM_SLIDER ? field_value(fd) : fd->value,
+                             .pos = fd->kind == TG_ITEM_SLIDER ? integer(fd->value) : 0, .min = fd->min, .max = fd->max });
+    }
+    if (staged) {
+        int n = mod_changes(m);
+        add(f, (tg_ui_item){ .label = n ? "Apply changes" : "No unsaved changes", .value = n ? strf("%d", n) : NULL,
+                             .detail = change_preview(m), .kind = TG_ITEM_BAR });
+    }
+}
+
+static const char *const LEVEL_NAMES[] = { "All levels", "Warnings + errors", "Errors" };
+static log_line g_log[LOG_LINES];
+static int g_nlog, g_src, g_lvl = 1, g_view_dirty = 1;
+static char g_comp[MAX_COMPONENTS][40], g_filter[40];
+static int g_ncomp;
+
+static log_line parse_line(int src, const char *s) {
+    source_t *source = &g_sources[src];
+    log_line l = { .id = { source->file.st_ino, source->start + (s - source->tail) }, .src = src, .msg = s };
+    if (strlen(s) > 27 && s[4] == '-' && s[7] == '-' && s[10] == 'T' && s[23] == 'Z' && s[24] == ' ' && s[26] == ' ') {
+        memcpy(l.stamp, s, 24);
+        l.level = s[25] == 'E' ? 2 : s[25] == 'W' ? 1 : 0;
+        const char *comp = s + 27, *br = strchr(comp, '['), *end = br ? strchr(br, ']') : NULL;
+        if (end) {
+            size_t n = (size_t)(br - comp);
+            memcpy(l.comp, comp, n < sizeof l.comp ? n : sizeof l.comp - 1);
+            l.msg = end + 1 + strspn(end + 1, " ");
+        }
+    } else {
+        l.level = strstr(s, "error") || strstr(s, "fail") || strstr(s, "refus") || strstr(s, "cannot") ? 2
+                : strstr(s, "warn") || strstr(s, "weak") || strstr(s, "stale") || strstr(s, "retry") ? 1 : 0;
+        size_t n = strspn(s, "0123456789");
+        if (n && s[n] == ' ') l.msg = s + n + 1;
+    }
+    return l;
+}
+
+static void insert_error(log_line *list, int *count, log_line l) {
+    int at = 0;
+    while (at < *count) {
+        int cmp = strcmp(l.stamp, list[at].stamp);
+        if (cmp > 0 || (cmp == 0 && l.src == list[at].src && l.id.offset > list[at].id.offset)) break;
+        at++;
+    }
+    if (at == TG_HOME_ERRORS) return;
+    if (*count < TG_HOME_ERRORS) (*count)++;
+    for (int i = *count - 1; i > at; i--) list[i] = list[i - 1];
+    list[at] = l;
+}
+
+static int component_index(const char *name) {
+    for (int i = 0; i < g_ncomp; i++) if (!strcmp(g_comp[i], name)) return i + 1;
+    return 0;
+}
+
+static int refresh_source(int src) {
+    source_t *s = &g_sources[src];
+    struct stat st;
+    if (stat(s->path, &st) == 0) {
+        if (st.st_ino == s->file.st_ino && st.st_size == s->file.st_size &&
+            st.st_mtim.tv_sec == s->file.st_mtim.tv_sec && st.st_mtim.tv_nsec == s->file.st_mtim.tv_nsec) return 0;
+        s->len = read_tail(s);
+        if (s->len < 0) { memset(&s->file, 0, sizeof s->file); s->len = 0; }
+    } else {
+        if (!s->file.st_ino) return 0;
+        memset(&s->file, 0, sizeof s->file);
+        s->len = 0;
+    }
+    s->errors = s->nrecent = 0;
+    if (src == 0) g_ncomp = 0;
+    for (char *p = s->tail; p < s->tail + s->len; p += strlen(p) + 1) {
+        if (!*p) continue;
+        log_line l = parse_line(src, p);
+        if (src == 0 && *l.comp && g_ncomp < MAX_COMPONENTS && !component_index(l.comp)) strcpy(g_comp[g_ncomp++], l.comp);
+        if (l.level != 2) continue;
+        s->errors++;
+        insert_error(s->recent, &s->nrecent, l);
+    }
+    if (src == 0 && !component_index(g_filter)) g_filter[0] = 0;
+    if (src == g_src) g_view_dirty = 1;
+    return 1;
+}
+
+static int refresh_logs(void) {
+    int changed = 0;
+    for (int i = 0; i < g_nsources; i++) changed |= refresh_source(i);
+    if (!changed) return 0;
+    g_error_total = g_nerr = 0;
+    for (int i = 0; i < g_nsources; i++) {
+        const source_t *s = &g_sources[i];
+        g_error_total += s->errors;
+        for (int j = 0; j < s->nrecent; j++) insert_error(g_errors, &g_nerr, s->recent[j]);
+    }
+    return 1;
+}
+
+static void filter_lines(void) {
+    const source_t *s = &g_sources[g_src];
+    const char *end = s->tail + s->len;
+    g_nlog = 0;
+    while (end > s->tail && g_nlog < LOG_LINES) {
+        while (end > s->tail && !end[-1]) end--;
+        if (end == s->tail) break;
+        const char *p = end;
+        while (p > s->tail && p[-1]) p--;
+        log_line l = parse_line(g_src, p);
+        if (l.level >= g_lvl && (!*g_filter || !strcmp(l.comp, g_filter))) g_log[g_nlog++] = l;
+        end = p;
+    }
+    g_view_dirty = 0;
+}
+
+static void build_logs(frame_t *f) {
+    if (g_view_dirty) filter_lines();
+    for (int i = 0; i < g_nsources; i++)
+        add(f, (tg_ui_item){ .label = g_sources[i].label, .kind = TG_ITEM_SEGMENT, .value = i == g_src ? "1" : "0" });
+    add(f, (tg_ui_item){ .label = LEVEL_NAMES[g_lvl], .kind = TG_ITEM_FILTER });
+    if (g_src == 0) add(f, (tg_ui_item){ .label = *g_filter ? g_filter : "All mods", .kind = TG_ITEM_FILTER });
+    f->first_line = f->n;
+    if (!g_nlog) add(f, (tg_ui_item){ .label = "No lines", .kind = TG_ITEM_NOTE });
+    for (int i = 0; i < g_nlog; i++) {
+        const log_line *l = &g_log[i];
+        add(f, (tg_ui_item){ .kind = TG_ITEM_LOG, .label = *l->comp && !*g_filter ? strf("%s: %s", l->comp, l->msg) : l->msg,
+                             .value = *l->stamp ? strf("%.8s", l->stamp + 11) : NULL, .level = l->level });
+    }
+}
+
+static void build_tabs(tg_ui_tab *tabs) {
+    tabs[TAB_HOME] = (tg_ui_tab){ .label = "Home", .icon = TG_ICON_HOME };
+    tabs[TAB_APPS] = (tg_ui_tab){ .label = "Apps", .icon = TG_ICON_APPS, .value = g_napps ? strf("%d", g_napps) : NULL };
+    tabs[TAB_MODS] = (tg_ui_tab){ .label = "Settings", .icon = TG_ICON_SETTINGS, .value = g_nmods ? strf("%d", g_nmods) : NULL };
+    tabs[TAB_LOGS] = (tg_ui_tab){ .label = "Logs", .icon = TG_ICON_LOGS, .dot = g_error_total ? TG_UI_DOT_RED : 0,
+                                  .value = g_error_total ? strf("%d", g_error_total) : NULL };
+    tabs[TAB_SYSTEM] = (tg_ui_tab){ .label = "System", .icon = TG_ICON_SYSTEM };
+}
+
+typedef struct {
+    int tab, content, sel[NTABS], page, field;
+    line_id anchor[NTABS];
+    int reload, launch, action, failed;
+    const char *note;
+    char uptime[32], storage[32];
+} console_t;
+
+static void remember_load(console_t *c) {
+    char p[TGC_PATH_MAX], b[128];
+    tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_SETTINGS_REMEMBER);
+    if (tgc_read(p, b, sizeof b) <= 0) return;
+    int tab, sel[NTABS];
+    if (sscanf(b, "%d %*d %d %d %d %d %d", &tab, &sel[0], &sel[1], &sel[2], &sel[3], &sel[4]) != NTABS + 1 ||
+        tab < 0 || tab >= NTABS) return;
+    c->tab = tab;
+    memcpy(c->sel, sel, sizeof sel);
+}
+
+static void remember_save(const console_t *c) {
+    char p[TGC_PATH_MAX], b[128];
+    tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_SETTINGS_REMEMBER);
+    snprintf(b, sizeof b, "%d 0 %d %d %d %d %d\n", c->tab, c->sel[0], c->sel[1], c->sel[2], c->sel[3], c->sel[4]);
+    tgc_write_str(p, b);
+}
+
+static int save_live(modset_t *m, field_t *fd) {
+    if (!strcmp(fd->value, fd->orig)) return 0;
+    const char *key = fd->key, *value = fd->value;
+    if (tgc_cfg_set(m->id, 1, &key, &value, NULL, NULL, 0) < 0) {
+        tgc_log('E', "settings", "cannot save %s %s: %s", m->id, fd->key, strerror(errno));
+        strcpy(fd->value, fd->orig);
+        return -1;
+    }
+    strcpy(fd->orig, fd->value);
+    return 0;
+}
+
+static int refresh_interval(void) {
+    for (int i = 0; i < g_napps; i++) if (g_apps[i].want >= 0) return PENDING_MS;
+    return REFRESH_MS;
+}
+
+static int refresh(console_t *c) {
+    int changed = refresh_home();
+    changed |= refresh_logs();
+    for (int i = 0; i < g_napps; i++) {
+        app_t *a = &g_apps[i];
+        if (a->kind != APP_TOGGLE) continue;
+        int on = toggle_on(a);
+        changed |= on != a->on;
+        a->on = on;
+        if (a->want < 0) continue;
+        if (on == a->want || tgc_mono_ms() >= a->until) { a->want = -1; changed = 1; }
+    }
+    char up[sizeof c->uptime], data[sizeof c->storage];
+    uptime_text(up, sizeof up);
+    storage_text(data, sizeof data);
+    changed |= strcmp(up, c->uptime) != 0 || strcmp(data, c->storage) != 0;
+    strcpy(c->uptime, up); strcpy(c->storage, data);
+    return changed;
+}
+
+static int *selection(console_t *c) { return c->page >= 0 ? &c->field : &c->sel[c->tab]; }
+
+static const log_line *lines_on_tab(int tab, int *n) {
+    if (tab == TAB_HOME) { *n = g_nerr; return g_errors; }
+    if (tab == TAB_LOGS) { *n = g_nlog; return g_log; }
+    *n = 0;
+    return NULL;
+}
+
+static void anchor_selection(console_t *c, const frame_t *f) {
+    int n, i = c->sel[c->tab] - f->first_line;
+    const log_line *lines = lines_on_tab(c->tab, &n);
+    c->anchor[c->tab] = i >= 0 && i < n ? lines[i].id : (line_id){0};
+}
+
+static void restore_selection(console_t *c, const frame_t *f) {
+    int *sel = selection(c);
+    line_id id = c->anchor[c->tab];
+    if (id.ino) {
+        int n;
+        const log_line *lines = lines_on_tab(c->tab, &n);
+        for (int i = 0; i < n; i++) {
+            if (id.ino != lines[i].id.ino || id.offset != lines[i].id.offset) continue;
+            *sel = f->first_line + i;
+            break;
+        }
+    }
+    *sel = tg_ui_move(f->it, f->n, *sel, 0);
+    anchor_selection(c, f);
+}
+
+static void render(tg_ui *ui, console_t *c, frame_t *f) {
+    g_strn = 0;
+    f->n = f->first_line = 0;
+    tg_ui_tab tabs[NTABS];
+    build_tabs(tabs);
+    tg_ui_line footer[TG_HOME_FOOTER];
+    int nfooter = 0;
+    for (int i = 0; i < g_nhome && nfooter < TG_HOME_FOOTER; i++) {
+        const home_t *h = &g_home[i];
+        if (h->footer) footer[nfooter++] = (tg_ui_line){ .label = h->footer, .value = h->live ? h->st.shortv : h->idle,
+                                                         .dot = TONE_DOT[h->live ? h->st.tone : TG_TONE_GREY] };
+    }
+    tg_ui_head head = { .title = tabs[c->tab].label, .note = c->note, .note_failed = c->failed };
+    const char *hint = "Back  categories";
+    if (c->page >= 0) {
+        modset_t *m = &g_mods[c->page];
+        build_page(f, m);
+        head.title = m->name;
+        hint = mod_changes(m) ? "Back  apply & leave" : "Back  settings";
+    } else switch (c->tab) {
+    case TAB_HOME:
+        build_home(f);
+        head.status = *c->uptime && *c->storage ? strf("%s  ·  %s", c->uptime, c->storage) : *c->uptime ? c->uptime : c->storage;
+        break;
+    case TAB_APPS: build_apps(f); break;
+    case TAB_MODS: build_mods(f); break;
+    case TAB_LOGS: build_logs(f); break;
+    case TAB_SYSTEM:
+        for (size_t i = 0; i < sizeof actions / sizeof actions[0]; i++)
+            add(f, (tg_ui_item){ .label = actions[i].label, .kind = TG_ITEM_ACTION, .danger = actions[i].danger });
+        break;
+    }
+    restore_selection(c, f);
+    tg_ui_screen sc = { .tabs = tabs, .ntabs = NTABS, .tab = c->tab, .focus = c->content, .dim_rail = c->page >= 0,
+                        .head = head, .live = footer, .nlive = nfooter, .items = f->it, .n = f->n, .sel = *selection(c), .hint = hint };
+    tg_ui_pane(ui, &sc);
+    tg_ui_present(ui);
+}
+
+static int page_key(tg_ui *ui, console_t *c, int key) {
+    modset_t *m = &g_mods[c->page];
+    if (key == TG_UI_BACK || (key == TG_UI_OK && c->field == m->nf)) {
+        if (mod_changes(m)) {
+            int reload = 0;
+            if (save_mod(m, &reload) < 0) { c->note = "Not applied"; c->failed = 1; return 0; }
+            c->reload |= reload;
+            c->note = "Applied";
+        }
+        if (key == TG_UI_BACK) c->page = -1;
+        return 0;
+    }
+    if (c->field < 0 || c->field >= m->nf) return 0;
+    field_t *fd = &m->f[c->field];
+    if (key == TG_UI_OK && fd->kind == TG_ITEM_PICKER) {
+        int cur = 0;
+        for (int i = 0; i < fd->nopt; i++) if (!strcmp(fd->opt[i], fd->value)) cur = i;
+        int to = tg_ui_dropdown(ui, fd->label, fd->opt, fd->nopt, cur);
+        if (to < 0) return to == -2;
+        snprintf(fd->value, sizeof fd->value, "%s", fd->opt[to]);
+    } else if (key == TG_UI_LEFT || key == TG_UI_RIGHT || key == TG_UI_OK) change(fd, key == TG_UI_LEFT ? -1 : 1);
+    if (fd->live && save_live(m, fd) < 0) { c->note = "Not saved"; c->failed = 1; }
+    return 0;
+}
+
+static int logs_key(tg_ui *ui, console_t *c, int key, int row) {
+    if (row < g_nsources) {
+        g_src = key == TG_UI_RIGHT ? (g_src + 1) % g_nsources : row;
+        c->sel[TAB_LOGS] = g_src;
+        g_filter[0] = 0;
+    } else if (row == g_nsources) {
+        int to = key == TG_UI_RIGHT ? (g_lvl + 1) % 3 : tg_ui_dropdown(ui, "Level", LEVEL_NAMES, 3, g_lvl);
+        if (to < 0) return to == -2;
+        g_lvl = to;
+    } else if (g_src == 0 && row == g_nsources + 1) {
+        const char *opts[MAX_COMPONENTS + 1] = { "All mods" };
+        for (int i = 0; i < g_ncomp; i++) opts[i + 1] = g_comp[i];
+        int cur = component_index(g_filter);
+        int to = key == TG_UI_RIGHT ? (cur + 1) % (g_ncomp + 1) : tg_ui_dropdown(ui, "Mod", opts, g_ncomp + 1, cur);
+        if (to < 0) return to == -2;
+        strcpy(g_filter, to ? opts[to] : "");
+    } else return 0;
+    g_view_dirty = 1;
+    return 0;
+}
+
+static int system_key(tg_ui *ui, console_t *c, int i) {
+    int a = tg_ui_dialog(ui, actions[i].question, actions[i].consequence, actions[i].ok, "Cancel", actions[i].danger);
+    if (a != 1) return a < 0;
+    if (i == ACT_REBOOT) {
+        if (tgc_power_request(0) == 0) c->action = i;
+        else tgc_log('E', "settings", "cannot request the reboot: %s", strerror(errno));
+    } else {
+        if (i == ACT_OFF && request(TG_PATH_STATE, TG_FILE_DISABLED, "disabled\n")) c->action = i;
+        if (request(TG_PATH_RUN, TG_FILE_STOP_REQ, "stop\n")) c->action = i;
+    }
+    return c->action != ACT_NONE;
+}
+
+static int handle_key(tg_ui *ui, console_t *c, const frame_t *f, int key) {
+    if (key == TG_UI_EXIT) return 1;
+    if (!c->content) {
+        if (key == TG_UI_UP && c->tab > 0) c->tab--;
+        if (key == TG_UI_DOWN && c->tab + 1 < NTABS) c->tab++;
+        if (key == TG_UI_RIGHT || key == TG_UI_OK) c->content = 1;
+        return key == TG_UI_BACK;
+    }
+    int *sel = selection(c);
+    if (key == TG_UI_UP || key == TG_UI_DOWN) {
+        *sel = tg_ui_move(f->it, f->n, *sel, key == TG_UI_UP ? -1 : 1);
+        anchor_selection(c, f);
+        return 0;
+    }
+    if (c->page >= 0) return page_key(ui, c, key);
+    if (key == TG_UI_LEFT || key == TG_UI_BACK) { c->content = 0; return 0; }
+    if (*sel < 0 || (key != TG_UI_OK && key != TG_UI_RIGHT)) return 0;
+    if (c->tab == TAB_LOGS) return logs_key(ui, c, key, *sel);
+    if (c->tab == TAB_APPS && g_apps[*sel].kind == APP_TOGGLE) { toggle_app(&g_apps[*sel]); return 0; }
+    if (key != TG_UI_OK) return 0;
+    switch (c->tab) {
+    case TAB_HOME: {
+        const log_line *l = &g_errors[*sel - f->first_line];
+        c->tab = TAB_LOGS;
+        g_src = l->src; g_lvl = 2; g_filter[0] = 0; g_view_dirty = 1;
+        c->anchor[TAB_LOGS] = l->id;
+        break;
+    }
+    case TAB_APPS:
+        if (g_apps[*sel].kind == APP_APP) { c->launch = *sel; return 1; }
+        launch_id(g_apps[*sel].id);
+        break;
+    case TAB_MODS:
+        c->page = *sel;
+        c->field = 0;
+        load_values(&g_mods[*sel]);
+        break;
+    case TAB_SYSTEM: return system_key(ui, c, *sel);
+    }
+    return 0;
+}
+
 int main(void) {
     tgc_log('I', "settings", "start");
+    g_sources[0].label = "Tinkerglass";
+    tgc_join(g_sources[0].path, sizeof g_sources[0].path, TG_PATH_LOG, TG_FILE_LOG);
+    g_nsources = 1;
     if (load_schema() < 0) tgc_log('W', "settings", "no settings file in the installed version");
     for (int i = 0; i < g_nmods; i++) load_values(&g_mods[i]);
-
+    load_apps();
+    sort_home();
     tg_ui *ui = tg_ui_open_popup("settings");
     if (!ui) return 1;
-
-    static const struct { const char *label, *detail; } acts[ACTIONS] = {
-        { "Reboot the goggles", "They restart with the mods as they are" },
-        { "Stop the mods for now", "Off until the next power-on; start at power-on stays" },
-        { "Turn tinkerglass off", "No start at power-on either, until turned back on" },
-    };
-    int page = -1;                 /* -1: the list (mods and the actions), else index of the mod */
-    int sel_mod = 0, sel = 0, changed = 0, done = ACT_NONE;
-    const char *note = NULL;       /* after a change: shown until the next key or NOTE_MS */
-    int note_failed = 0;
+    console_t c = { .page = -1, .action = ACT_NONE, .launch = -1 };
+    remember_load(&c);
+    frame_t frame;
+    int draw = 1;
+    refresh(&c);
+    int64_t polled = tgc_mono_ms();
     for (;;) {
-        tg_ui_item items[MAX_FIELDS > MAX_MODS + ACTIONS ? MAX_FIELDS : MAX_MODS + ACTIONS];
-        char details[MAX_MODS + ACTIONS][TXT];
-        if (page < 0) {
-            int n = 0;
-            for (int i = 0; i < g_nmods; i++, n++) {
-                snprintf(details[n], TXT, "%d setting%s", g_mods[i].nf, g_mods[i].nf == 1 ? "" : "s");
-                items[n] = (tg_ui_item){ g_mods[i].name, details[n], NULL, TG_ITEM_LINK, 0, 0, 0 };
-            }
-            for (int i = 0; i < ACTIONS; i++, n++)
-                items[n] = (tg_ui_item){ acts[i].label, acts[i].detail, NULL, TG_ITEM_LINK, 0, 0, 0 };
-            tg_ui_list(ui, "Settings", "tinkerglass", items, n, sel_mod, HINT_MODS);
-        } else {
-            modset_t *m = &g_mods[page];
-            for (int i = 0; i < m->nf; i++) {
-                field_t *f = &m->f[i];
-                if (!strcmp(f->type, "int")) {   /* a slider: the bar and the value with its unit */
-                    snprintf(f->shown, sizeof f->shown, "%s%s%s", f->value, *f->unit && strcmp(f->unit, "%") ? " " : "", f->unit);
-                    items[i] = (tg_ui_item){ f->label, NULL, f->shown, TG_ITEM_SLIDER,
-                                             atoi(f->value), f->min, f->max };
-                    continue;
-                }
-                int kind = !strcmp(f->type, "bool") ? TG_ITEM_TOGGLE : TG_ITEM_CHOICE;
-                items[i] = (tg_ui_item){ f->label, NULL, f->value, kind, 0, 0, 0 };
-            }
-            int live = 1;
-            for (int i = 0; i < m->nf; i++) live &= m->f[i].live;
-            tg_ui_note(ui, note, note_failed);
-            tg_ui_list(ui, m->name, live ? "Changes apply at once" : "Changes apply when you leave", items, m->nf,
-                       sel, HINT_FIELDS);
+        if (draw) render(ui, &c, &frame);
+        int interval = refresh_interval();
+        int64_t elapsed = tgc_mono_ms() - polled;
+        int timeout = c.note ? NOTE_MS : elapsed < interval ? interval - (int)elapsed : 0;
+        int key = tg_ui_key(ui, timeout);
+        draw = c.note != NULL;
+        c.note = NULL; c.failed = 0;
+        if (key != TG_UI_NONE) {
+            if (handle_key(ui, &c, &frame, key)) break;
+            draw = 1;
         }
-        tg_ui_present(ui);
-
-        int k = tg_ui_key(ui, note ? NOTE_MS : -1);
-        note = NULL;
-        if (k == TG_UI_NONE) continue;
-        if (k == TG_UI_EXIT) break;
-        if (page < 0) {
-            int n = g_nmods + ACTIONS;
-            if (k == TG_UI_BACK) break;
-            if (k == TG_UI_UP) sel_mod = (sel_mod + n - 1) % n;
-            else if (k == TG_UI_DOWN) sel_mod = (sel_mod + 1) % n;
-            else if (k == TG_UI_OK || k == TG_UI_RIGHT) {
-                if (sel_mod < g_nmods) { page = sel_mod; sel = 0; continue; }
-                int act = ACT_REBOOT + (sel_mod - g_nmods);
-                if (act == ACT_REBOOT) {
-                    tg_ui_message(ui, "Reboot the goggles?", "OK restarts them; Back cancels.");
-                    tg_ui_present(ui);
-                    int a = tg_ui_key(ui, -1);
-                    if (a == TG_UI_EXIT || a == TG_UI_BACK) continue;
-                    if (tgc_power_request(0) == 0) done = ACT_REBOOT;
-                    else tgc_log('E', "settings", "cannot request the reboot: %s", strerror(errno));
-                } else if (act == ACT_STOP) {
-                    if (request(TG_PATH_RUN, TG_FILE_STOP_REQ, "stop\n")) done = ACT_STOP;
-                } else {
-                    tg_ui_message(ui, "Turn tinkerglass off?",
-                                  "No mods now or at power-on, until you turn them back on from the "
-                                  "web app or `tg boot on`. OK turns them off; Back cancels.");
-                    tg_ui_present(ui);
-                    int a = tg_ui_key(ui, -1);
-                    if (a == TG_UI_EXIT || a == TG_UI_BACK) continue;
-                    /* the kill switch first: a stop that lands alone must not start again */
-                    if (request(TG_PATH_STATE, TG_FILE_DISABLED, "disabled\n")) done = ACT_OFF;
-                    if (request(TG_PATH_RUN, TG_FILE_STOP_REQ, "stop\n")) done = ACT_OFF;
-                }
-            }
-        } else {
-            modset_t *m = &g_mods[page];
-            if (k == TG_UI_BACK) { page = -1; continue; }
-            if (!m->nf) continue;
-            if (k == TG_UI_UP) sel = (sel + m->nf - 1) % m->nf;
-            else if (k == TG_UI_DOWN) sel = (sel + 1) % m->nf;
-            else if (k == TG_UI_LEFT || k == TG_UI_RIGHT || k == TG_UI_OK) {
-                change(&m->f[sel], k == TG_UI_LEFT ? -1 : 1);
-                if (save_value(m, &m->f[sel]) == 0) {
-                    if (!m->f[sel].live) changed = 1;
-                    note = "Saved", note_failed = 0;
-                    tgc_log('I', "settings", "%s: %s=%s", m->id, m->f[sel].key, m->f[sel].value);
-                } else {
-                    note = "Not saved", note_failed = 1;
-                    tgc_log('E', "settings", "cannot save %s", m->id);
-                }
-            }
+        if (key == TG_UI_NONE || tgc_mono_ms() - polled >= interval) {
+            draw |= refresh(&c);
+            polled = tgc_mono_ms();
         }
     }
 
-    if (done == ACT_REBOOT) {
-        tg_ui_message(ui, "Rebooting…", "The goggles restart with the mods as they are.");
+    if (c.action == ACT_REBOOT) {
+        tg_ui_message(ui, "Rebooting…", NULL);
         tg_ui_present(ui);
         usleep(1500000);
-    } else if (done == ACT_STOP) {
-        tg_ui_message(ui, "Stopping the mods…", "The normal menu comes back. Start at power-on stays as it is.");
+    } else if (c.action == ACT_STOP) {
+        tg_ui_message(ui, "Stopping mods…", NULL);
         tg_ui_present(ui);
         usleep(800000);
-    } else if (done == ACT_OFF) {
-        tg_ui_message(ui, "Turning tinkerglass off…",
-                      "The normal menu comes back, here and at every power-on, until you turn it on again.");
+    } else if (c.action == ACT_OFF) {
+        tg_ui_message(ui, "Turning off…", NULL);
         tg_ui_present(ui);
         usleep(800000);
-    } else if (changed) {
-        tg_ui_message(ui, "Applying…", "The menu restarts with your settings.");
+    } else if (c.reload) {
+        tg_ui_message(ui, "Applying…", NULL);
         tg_ui_present(ui);
         usleep(600000);
     }
+    remember_save(&c);
     tg_ui_close(ui);
-    if (changed) {
-        char p[TGC_PATH_MAX];
-        tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_RELOAD_REQ);
-        tgc_write_str(p, "settings\n");
-        tgc_log('I', "settings", "settings changed: reload requested");
-    }
+    if (c.reload) request(TG_PATH_RUN, TG_FILE_RELOAD_REQ, "settings\n");
+    if (c.launch >= 0) launch_id(g_apps[c.launch].id);
     return 0;
 }
