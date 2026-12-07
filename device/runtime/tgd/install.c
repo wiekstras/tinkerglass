@@ -17,6 +17,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -243,6 +244,14 @@ keep:
     return 1;
 }
 
+static long long vendor_free(void) {
+    struct statvfs sv;
+    char vm[TGC_PATH_MAX];
+    tgc_path(vm, sizeof vm, TG_PATH_VENDOR_MOUNT);
+    if (statvfs(vm, &sv) < 0) return LLONG_MAX;
+    return (long long)sv.f_bavail * (long long)sv.f_frsize;
+}
+
 static int prune_versions(const char *keep1, const char *keep2) {
     char root[TGC_PATH_MAX];
     tgc_path(root, sizeof root, TG_PATH_VENDOR_ROOT);
@@ -287,10 +296,15 @@ int cmd_commit(const char *stage_arg, int ram) {
             return tgd_fail("too big for a RAM install (%lld KB)", total / 1024);
         }
     } else {
-        struct statvfs sv;
-        char vm[TGC_PATH_MAX];
-        tgc_path(vm, sizeof vm, TG_PATH_VENDOR_MOUNT);
-        if (statvfs(vm, &sv) == 0 && (long long)sv.f_bavail * (long long)sv.f_frsize < total + 4 * 1024 * 1024) {
+        long long need = total + 4 * 1024 * 1024;
+        if (vendor_free() < need) {
+            /* versions kept while busy may be idle by now; only `current` is a rollback target yet */
+            char cur[96];
+            tgd_current_dir(cur, sizeof cur);
+            if (vendor_rw() == 0) prune_versions(cur[0] ? cur : NULL, NULL);
+            vendor_ro();
+        }
+        if (vendor_free() < need) {
             idx_free(&x);
             return tgd_fail("not enough space on /vendor (%lld KB needed)", total / 1024);
         }
@@ -328,7 +342,8 @@ int cmd_commit(const char *stage_arg, int ram) {
         fail = 1; what = "remove boot rc";
     }
     if (!fail && swap_current(dirname) < 0) { fail = 1; what = "swap current"; }
-    if (!fail && prune_versions(dirname, prev) < 0) { fail = 1; what = "prune versions"; }
+    /* the new version is current: a cleanup error is logged, it does not fail the commit */
+    if (!fail) prune_versions(dirname, prev);
     int ro_fail = vendor_ro() < 0;
 
     char terr[300] = "";
@@ -363,20 +378,23 @@ int cmd_finalize(void) {
     tgd_current_dir(cur, sizeof cur);
     if (!cur[0]) return tgd_fail("nothing installed");
     if (vendor_rw() < 0) { vendor_ro(); return tgd_fail("cannot remount /vendor read-write"); }
-    int fail = prune_versions(cur, NULL) < 0;
+    prune_versions(cur, NULL);
     if (vendor_ro() < 0) return tgd_fail("/vendor is NOT read-only");
-    if (fail) return tgd_fail("could not prune old versions");
     printf("{\"ok\":true,\"kept\":\"%s\"}\n", cur);
     return 0;
 }
 
-int cmd_rollback(const char *target) {
+int cmd_rollback(const char *target, const char *from) {
     char cur[96], other[96] = "", root[TGC_PATH_MAX];
     g_ram = tgd_is_ram();
     tgd_current_dir(cur, sizeof cur);
     tgc_path(root, sizeof root, TG_PATH_VENDOR_ROOT);
     DIR *d = opendir(root);
     if (!d) return tgd_fail("nothing installed");
+    if (from && strcmp(cur, from)) {
+        closedir(d);
+        return tgd_fail("current is %s, not %s: a later install replaced it", cur, from);
+    }
     struct dirent *e;
     int n = 0;
     while ((e = readdir(d))) {
@@ -388,7 +406,7 @@ int cmd_rollback(const char *target) {
     if (n != 1) return tgd_fail(n ? "more than one other version" : "no previous version to roll back to");
     if (vendor_rw() < 0) { vendor_ro(); return tgd_fail("cannot remount /vendor read-write"); }
     int fail = swap_current(other) < 0;
-    if (!fail) fail = prune_versions(other, NULL) < 0;
+    if (!fail) prune_versions(other, NULL);
     int ro_fail = vendor_ro() < 0;
     if (fail) return tgd_fail("rollback failed%s", ro_fail ? "; /vendor is NOT read-only" : "");
     if (ro_fail) return tgd_fail("rolled back, but /vendor is NOT read-only");

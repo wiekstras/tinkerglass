@@ -9,7 +9,7 @@
  *   tgd commit <stage> [--ram]  install the staged version (atomic swap); --ram:
  *                             into a tmpfs over /vendor/tinkerglass (until reboot)
  *   tgd finalize              delete the previous version (after a healthy start)
- *   tgd rollback [dir]        swap back (the installer knows the previous dir)
+ *   tgd rollback [dir [from]] swap back to dir, only while `from` is current
  *   tgd uninstall [--purge]   remove everything we installed
  *   tgd leave-ram             end a RAM try now (as a restart would)
  *   tgd arm | disarm          boot start on/off (plants/removes the /cache trigger)
@@ -446,7 +446,7 @@ static int cmd_power(const char *what) {
 
 static void usage(void) {
     fputs("usage: tgd boot|start [--detach]|stop|status|log [-n N]|commit <stage> [--ram]|\n"
-          "           finalize|rollback [dir]|uninstall [--purge]|leave-ram|arm|disarm|safe on|off|usb [on|off]|\n"
+          "           finalize|rollback [dir [from]]|uninstall [--purge]|leave-ram|arm|disarm|safe on|off|usb [on|off]|\n"
           "           power reboot|off|config get|set <mod> [key=value ...]|journal <text>|version\n",
           stderr);
 }
@@ -459,6 +459,8 @@ static int leave_vendor_image(char **argv) {
     if (len < 0 || (size_t)len == sizeof exe) return -1;
     exe[len] = 0;
     P(run, TG_PATH_RUN);
+    char err[300];
+    if (tgd_tree_ensure(NULL, err, sizeof err) < 0) return -1;
     snprintf(copy, sizeof copy, "%s/tgd.%d", run, (int)getpid());
     if (!strcmp(copy, exe)) return unlink(copy);
     P(root, TG_PATH_VENDOR_ROOT);
@@ -493,8 +495,9 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(c, "finalize")) return cmd_finalize();
     if (!strcmp(c, "rollback") || !strcmp(c, "uninstall")) {
-        if (leave_vendor_image(argv) < 0) return tgd_fail("cannot run %s outside /vendor", c);
-        return !strcmp(c, "rollback") ? cmd_rollback(argc > 2 ? argv[2] : NULL) : cmd_uninstall(has & 4);
+        if (leave_vendor_image(argv) < 0) return tgd_fail("cannot copy tgd out of /vendor to run %s", c);
+        return !strcmp(c, "rollback") ? cmd_rollback(argc > 2 ? argv[2] : NULL, argc > 3 ? argv[3] : NULL)
+                                      : cmd_uninstall(has & 4);
     }
     if (!strcmp(c, "leave-ram")) return cmd_leave_ram();
     if (!strcmp(c, "arm")) return cmd_arm(1);

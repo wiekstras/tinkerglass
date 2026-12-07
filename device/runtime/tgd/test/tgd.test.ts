@@ -225,7 +225,10 @@ describe("commit", () => {
       await until(() => maps().includes(mapped));
       const b = tgd(r, "commit", stage(r, { version: "0.2.0" })).dir;
       const c = tgd(r, "commit", stage(r, { version: "0.3.0" })).dir;
-      assert.deepEqual(tgd(r, "rollback", String(b)), { ok: true, current: b, removed: c });
+      const stale = tgd(r, "rollback", String(a), String(b));
+      assert.equal(stale.ok, false, "a rollback of a replaced install refuses");
+      assert.match(String(stale.error), /a later install replaced it/);
+      assert.deepEqual(tgd(r, "rollback", String(b), String(c)), { ok: true, current: b, removed: c });
       assert.deepEqual(tgd(r, "status").other_versions, [a]);
       assert.ok(maps().includes(mapped + "\n"));
       assert.ok(vendorRo(r));

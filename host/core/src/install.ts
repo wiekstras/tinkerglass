@@ -257,7 +257,7 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
   if (previous && !ram) {
     log(`rolling back to ${previous}…`);
     await retrying(dev, () => tgdOk(dev, "stop"), 4, log).catch(() => {});
-    const rb = await tgd(dev, `rollback ${shq(previous)}`);
+    const rb = await tgd(dev, `rollback ${shq(previous)} ${shq(plan.dir)}`);
     if (rb.ok) {
       rolledBack = true;
       await retrying(dev, () => start(dev), 4, log).catch(() => {});
