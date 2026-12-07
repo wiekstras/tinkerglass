@@ -275,6 +275,19 @@
     "stop_wait_ms": 6000,
     "up_ms": 90000
   },
+  "status_badge": {
+    "$comment": "core.display's status icons on the goggles' screen: a card left of DJI's own bottom readouts, as tall as their icons, with three coloured pills right-aligned in a fixed order: the network (antenna for a hotspot, fan for a joined network; green up, amber connecting, stopping or a joined RSSI below weak_dbm, red when the last bring-up failed (the failure file) and the mode is not off, grey off), Screen Cast (its bridge in bridge_pid alive; blue on, green while a viewer watches, with the viewer count; grey off) and the devices on the hotspot (ARP table; green with the count). mods/network's status_icons: all shows the three, grey ones muted; active only the coloured ones; off none. x/y/w/h are full-res screen pixels; state, viewers, bridge_pid and failure are files relative to run/. It is hidden while an app holds the display lease and while the UI is busy.",
+    "state": "network/network.state",
+    "failure": "network/failure",
+    "viewers": "screencast/viewers",
+    "bridge_pid": "screencast/bridge.pid",
+    "x": 990,
+    "y": 974,
+    "w": 260,
+    "h": 40,
+    "weak_dbm": -70,
+    "poll_ms": 1000
+  },
   "wifi": {
     "$comment": "The network mod's Wi-Fi link (mods/network/src/wifi*.c). The radio is the Unisoc sprdwl_ng driver (depends on cfg80211, not loaded at boot); DJI's dji_network (wms) owns the radio when its Wi-Fi is on: wifi_up refuses while a hostapd or wpa_supplicant runs and never signals DJI's processes. Control sockets in sockets_name, a directory in the network mod's run dir (DJI's /data/misc/wifi/sockets is left alone: docs/safety.md I1); udhcpc runs the network program itself as its script. board_ini is what the driver reads at load (DJI's dji_network copies a region file from /vendor/firmware there); it is only created when missing, from board_ini_source (world): the one stock path I1 allows. Interface names are discovered (interface_prefix + digits with a phy80211 entry). hostapd and wpa_supplicant run as daemon_uid (wifi) and read their config from the run dir, so those files are handed to it; they cannot write pidfiles there, so the program records the pids itself. Timeouts in ms.",
     "interface_prefix": "wlan",

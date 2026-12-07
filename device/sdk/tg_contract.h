@@ -305,5 +305,15 @@
 #define TG_WIFI_SSID_MAX 32
 #define TG_WIFI_PSK_MIN 8
 #define TG_WIFI_PSK_MAX 63
+#define TG_STATUS_BADGE_STATE "network/network.state"
+#define TG_STATUS_BADGE_FAILURE "network/failure"
+#define TG_STATUS_BADGE_VIEWERS "screencast/viewers"
+#define TG_STATUS_BADGE_BRIDGE_PID "screencast/bridge.pid"
+#define TG_STATUS_BADGE_X 990
+#define TG_STATUS_BADGE_Y 974
+#define TG_STATUS_BADGE_W 260
+#define TG_STATUS_BADGE_H 40
+#define TG_STATUS_BADGE_WEAK_DBM -70
+#define TG_STATUS_BADGE_POLL_MS 1000
 
 #endif /* TG_CONTRACT_H */

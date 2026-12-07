@@ -140,6 +140,19 @@ Result:
   background layer's opacity, set to 0 and back: never its visibility, which the UI reads back as
   state; hiding the layer moved the UI's key focus to it and could leave the UI blank), and
   screenshots on request (`run/display/screencap.req`).
+  It also draws the status icons (`badge.h`): a card left of DJI's bottom readouts, as tall as
+  their icons (`contract/device.json` `status_badge`), with three pills in a fixed order so the
+  state reads at a glance: the network (an antenna for a hotspot, a fan for a joined network, from
+  the configured mode while it is down; green up, amber connecting or stopping or a joined link
+  below `weak_dbm`, red when the last `network up` failed and the mode is not off, grey off),
+  Screen Cast (blue on, green while someone watches, with the viewer count from
+  `run/screencast/viewers` and only while the bridge in `bridge.pid` lives; grey off) and the
+  devices on the hotspot (green with the ARP count; grey otherwise). A grey pill is a muted
+  outline, a coloured one a solid fill with dark ink. The network mod's `status_icons` setting
+  picks all three (default), only the coloured ones, or none. The worker samples the files once
+  per `poll_ms`; only a change posts a new card to the UI thread, which replaces a disabled group
+  (never focused, takes no keys) in the UI's root and restacks an open popup above it. It is
+  hidden while an app holds the GUI lease or the UI is busy.
 
 ### Failure handling: fall back to stock, name the suspect
 
@@ -384,11 +397,17 @@ tinkerglass settings app, the web app's form for a mod's `config` stays as the f
 | Changes to DJI's own screens | only entries in DJI's menus (`core.menu`) and narrow hooks (`background`) | patching DJI's widget objects per mod breaks with every firmware and takes the stock UI down with it |
 
 Implemented: `device/lib/ui` (`tg_ui.h`; a program opts in with `"use": ["ui"]`) and the
-settings app `core.settings` (More → tinkerglass settings; `background` is the sample with two choices, one
-of them live). The host writes the settings schema into the installed version (`settings`), the app
+settings app `core.settings` (More → Tinkerglass). Its one list has sections: Status (read-only
+rows with a coloured dot: Wi-Fi and Screen Cast, live), Controls (the mods' menu entries by their
+`kind`: Screen Cast is a switch, Wi-Fi a page; the Wi-Fi page (`mods/network/page`) is the only
+place that turns the link on and off and picks the mode), Mod settings (a page per mod) and System
+(reboot, stop, off: buttons that ask first). `background` is the sample with two settings, one of
+them live. One popup shows at a time (`run/display/popup.lock`, holding its app's pid): a newer
+one asks the holder to close (SIGTERM, only when that pid has the lock open), so the Wi-Fi page
+Screen Cast opens on a failed `network up` comes to the front. The host writes the settings schema into the installed version (`settings`), the app
 saves to `config/<id>.conf` and, after a change, asks `tgd` to reload the UI (`run/reload.req`).
 A setting marked `"live"` in `mod.json` skips the reload: its mod notices the change itself, so a
-choice can be heard or seen at once. The list ends with what acts on tinkerglass itself, not on a
+choice can be heard or seen at once. The System section acts on tinkerglass itself, not on a
 mod's settings: reboot the goggles, stop the mods until the next power-on (`run/stop.req`), and
 turn tinkerglass off for good (the kill switch, `state/disabled`, then the same stop). All three
 end the app; the session does the rest.

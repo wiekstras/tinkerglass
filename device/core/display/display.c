@@ -67,6 +67,7 @@
 #include "tg.h"
 #include "keyfilter.h"
 #include "bgsupp.h"
+#include "badge.h"
 
 TG_MOD("core.display");
 
@@ -340,6 +341,7 @@ static struct {
     void (*add)(void *group, void *view, int order);
     void (*remove)(void *group, void *view);
     void (*invalidate)(void *group, XRect r);
+    void (*set_enabled)(void *view, int on);
 } E;
 static int g_ew_ok = -1;
 /* The mapped frame file of one popup. The worker creates it; popup_remove (UI thread, posted
@@ -369,6 +371,7 @@ static int ew_load(void) {
               S(set_bitmap, "ViewsImage_OnSetBitmap") && S(add, "CoreGroup__Add") &&
               S(remove, "CoreGroup__Remove") && S(invalidate, "CoreGroup__InvalidateArea") &&
               S(vmt_group, "__vmt_CoreGroup");
+    E.set_enabled = (void (*)(void *, int))dlsym(RTLD_DEFAULT, "CoreGroup_OnSetEnabled");
 #undef S
     if (!g_ew_ok) TG_LOG(H, TG_WARN, "popup: UI symbols missing; popups unavailable");
     return g_ew_ok;
@@ -513,6 +516,134 @@ static void popup_poll(void) {
         __atomic_load_n(&g_pop_pending, __ATOMIC_ACQUIRE)) return;
     __atomic_store_n(&g_pop_pending, 1, __ATOMIC_RELAXED);
     if (api_ui_post(popup_apply, g_pm) < 0) __atomic_store_n(&g_pop_pending, 0, __ATOMIC_RELAXED);
+}
+
+typedef struct {
+    int show;
+    uint32_t px[TG_STATUS_BADGE_W * TG_STATUS_BADGE_H];
+} badge_job;
+
+static char g_bstate_path[300], g_bviewers_path[300], g_bbridge_path[300], g_bfailure_path[300];
+static badge_state g_badge;
+static int g_badge_ver;
+static badge_show g_badge_show;
+static int g_badge_posted_mode = -1;
+static int g_badge_posted_show, g_badge_posted_ver = -1;
+static volatile int g_badge_retry;
+static void *g_badge_group, *g_badge_parent;
+
+static int file_read(const char *path, char *b, int n) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    ssize_t r = pread(fd, b, (size_t)(n - 1), 0);
+    close(fd);
+    if (r < 0) return -1;
+    b[r] = 0;
+    return (int)r;
+}
+
+static void badge_sample(void) {
+    char b[4096], v[16], p[64];
+    badge_state s;
+    if (__atomic_exchange_n(&g_badge_retry, 0, __ATOMIC_RELAXED)) g_badge_posted_show = -1;
+    memset(&s, 0, sizeof s);
+    g_badge_show = badge_show_of(H->cfg_get("network", "status_icons", v, sizeof v) < 0 ? NULL : v);
+    if (file_read(g_bstate_path, b, sizeof b) >= 0) badge_parse_state(b, &s);
+    if (s.net != BADGE_NET_OFF) {
+        snprintf(p, sizeof p, "/proc/%ld/stat", s.pid);
+        badge_resolve_holder(&s, file_read(p, b, sizeof b) < 0 ? NULL : b);
+    }
+    if (s.net == BADGE_NET_OFF) {
+        int mode = H->cfg_get("network", "mode", v, sizeof v) >= 0 && strcmp(v, "off");
+        s.ap = mode && !strcmp(v, "ap");
+        s.failed = mode && access(g_bfailure_path, F_OK) == 0;
+    }
+    if (s.net == BADGE_NET_UP && !s.ap && file_read(TG_WIFI_PROC_WIRELESS, b, sizeof b) >= 0)
+        badge_parse_wireless(b, s.ifname, &s);
+    if (s.net == BADGE_NET_UP && s.ap && file_read(TG_WIFI_PROC_ARP, b, sizeof b) >= 0)
+        s.clients = badge_parse_arp(b, s.ifname);
+    if (file_read(g_bviewers_path, b, sizeof b) >= 0) {
+        badge_parse_viewers(b, &s);
+        long bp = file_read(g_bbridge_path, b, sizeof b) >= 0 ? atol(b) : 0;
+        snprintf(p, sizeof p, "/proc/%ld/stat", bp);
+        badge_resolve_bridge(&s, bp > 1 && file_read(p, b, sizeof b) >= 0 ? b : NULL, bp);
+    }
+    if (!badge_same(&g_badge, &s, TG_STATUS_BADGE_WEAK_DBM)) {
+        g_badge = s;
+        g_badge_ver++;
+    }
+}
+
+static void *badge_card(void *root, const uint32_t *src) {
+    XPoint sz = { TG_STATUS_BADGE_W, TG_STATUS_BADGE_H }, dl = { 0, 0 };
+    XRect area = { 0, 0, TG_STATUS_BADGE_W, TG_STATUS_BADGE_H };
+    void *raw = E.create_bmp(EW_FMT_RGBA, sz, dl, 1);
+    unsigned char *res = raw ? E.new_obj(E.vmt_res_bmp, 0) : NULL;
+    void *view = res ? E.new_obj(E.vmt_image, 0) : NULL;
+    void *group = view ? E.new_obj(E.vmt_group, 0) : NULL;
+    if (!group) return NULL;
+    unsigned char *lk = E.lock_bmp(raw, 0, area, 0, 1);
+    if (!lk) return NULL;
+    unsigned char *px = *(unsigned char **)lk;
+    int pitch_x = *(int *)(lk + 8), pitch_y = *(int *)(lk + 12);
+    int ok = px && pitch_x == 4 && pitch_y >= TG_STATUS_BADGE_W * 4;
+    for (int y = 0; ok && y < TG_STATUS_BADGE_H; y++)
+        memcpy(px + (size_t)y * pitch_y, src + (size_t)y * TG_STATUS_BADGE_W, (size_t)TG_STATUS_BADGE_W * 4);
+    E.unlock_bmp(lk);
+    if (!ok) return NULL;
+    unsigned char *rb = raw;
+    *(void **)(res + 40) = raw;
+    *(int *)(res + 48) = *(int *)(rb + 12);
+    *(int *)(res + 52) = *(int *)(rb + 20);
+    memcpy(res + 56, rb + 4, 8);
+    res[65] = 1;
+    XRect r = { TG_STATUS_BADGE_X, TG_STATUS_BADGE_Y, TG_STATUS_BADGE_X + TG_STATUS_BADGE_W,
+                TG_STATUS_BADGE_Y + TG_STATUS_BADGE_H };
+    E.set_bounds(group, r);
+    E.set_bounds(view, area);
+    E.set_bitmap(view, res);
+    E.add(group, view, 0);
+    E.set_enabled(group, 0);
+    E.add(root, group, 0);
+    E.invalidate(group, area);
+    return group;
+}
+
+static void badge_apply(void *arg) {
+    badge_job *j = arg;
+    void *root = __atomic_load_n(&g_root, __ATOMIC_RELAXED);
+    int was = g_badge_group != NULL;
+    if (g_badge_group) E.remove(g_badge_parent, g_badge_group);
+    g_badge_group = NULL;
+    if (j->show && root && ew_load() > 0 && E.set_enabled) {
+        g_badge_group = badge_card(root, j->px);
+        static int warned;
+        if (!g_badge_group && !warned++) TG_LOG(H, TG_WARN, "status badge: no bitmap, view or group");
+    }
+    if (g_badge_group) {
+        g_badge_parent = root;
+        void (*top)(void *, void *) = dlsym(RTLD_DEFAULT, "CoreGroup__RestackTop");
+        if (g_pop_group && g_pop_parent == root && top) top(g_pop_parent, g_pop_group);
+    } else if (j->show) {
+        __atomic_store_n(&g_badge_retry, 1, __ATOMIC_RELAXED);
+    }
+    if (was != (g_badge_group != NULL)) TG_LOG(H, TG_INFO, "status badge %s", g_badge_group ? "shown" : "hidden");
+    free(j);
+}
+
+static void badge_sync(void) {
+    int show = badge_shown(g_badge_show, &g_badge, TG_STATUS_BADGE_WEAK_DBM, __atomic_load_n(&g_hidden_now, __ATOMIC_RELAXED),
+                           __atomic_load_n(&g_ui_busy, __ATOMIC_RELAXED));
+    if (show == g_badge_posted_show &&
+        (!show || (g_badge_ver == g_badge_posted_ver && g_badge_show == g_badge_posted_mode))) return;
+    badge_job *j = malloc(sizeof *j);
+    if (!j) return;
+    j->show = show;
+    if (show) badge_render(j->px, TG_STATUS_BADGE_W, TG_STATUS_BADGE_H, g_badge_show, &g_badge, TG_STATUS_BADGE_WEAK_DBM);
+    if (api_ui_post(badge_apply, j) < 0) { free(j); return; }
+    g_badge_posted_show = show;
+    g_badge_posted_mode = g_badge_show;
+    g_badge_posted_ver = g_badge_ver;
 }
 
 /* ---- the UI's state: busy, and its background (UI thread) ------------------
@@ -783,11 +914,17 @@ static void *worker(void *arg) {
     struct timespec ts = { 0, 20 * 1000 * 1000 };
     blending_set_fn bset = NULL;
     int busy_published = 0;
+    unsigned badge_ticks = 0;
     unlink(g_hidden);
     unlink(g_busy_path);
     for (;;) {
         nanosleep(&ts, NULL);
         popup_poll();
+        if (++badge_ticks * 20 >= TG_STATUS_BADGE_POLL_MS) {
+            badge_ticks = 0;
+            badge_sample();
+        }
+        badge_sync();
         /* while an app hides the GUI it answers screenshots itself (tg_ui) */
         if (!(g_hidden_now && !g_alpha_now) && access(g_req, F_OK) == 0) { int sc = read_scale(); unlink(g_req); screencap(sc); }
 
@@ -892,6 +1029,10 @@ int tg_mod_init(const tg_host *host) {
     snprintf(g_cap, sizeof g_cap, "%s/%s", run, strchr(TG_FILE_SCREENCAP, '/') + 1);
     snprintf(g_pop, sizeof g_pop, "%s/%s", run, strchr(TG_FILE_POPUP, '/') + 1);
     snprintf(g_pop_lock, sizeof g_pop_lock, "%s/%s", run, strchr(TG_FILE_POPUP_LOCK, '/') + 1);
+    snprintf(g_bstate_path, sizeof g_bstate_path, "%s/%s", TG_PATH_RUN, TG_STATUS_BADGE_STATE);
+    snprintf(g_bviewers_path, sizeof g_bviewers_path, "%s/%s", TG_PATH_RUN, TG_STATUS_BADGE_VIEWERS);
+    snprintf(g_bbridge_path, sizeof g_bbridge_path, "%s/%s", TG_PATH_RUN, TG_STATUS_BADGE_BRIDGE_PID);
+    snprintf(g_bfailure_path, sizeof g_bfailure_path, "%s/%s", TG_PATH_RUN, TG_STATUS_BADGE_FAILURE);
 
     push_frame_fn real = (push_frame_fn)dlsym(RTLD_NEXT, "duss_hal_display_push_frame");
     if (!real) {

@@ -86,7 +86,7 @@ export function genHeader(): string {
     }
   }
   L.push("");
-  for (const [prefix, block] of [["TG_NETWORK", device.network], ["TG_WIFI", device.wifi]] as const) {
+  for (const [prefix, block] of [["TG_NETWORK", device.network], ["TG_WIFI", device.wifi], ["TG_STATUS_BADGE", device.status_badge]] as const) {
     for (const [k, v] of Object.entries(block)) {
       if (!k.startsWith("$")) L.push(`#define ${prefix}_${up(k)} ${typeof v === "number" ? v : str(v)}`);
     }
