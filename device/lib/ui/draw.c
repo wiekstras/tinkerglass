@@ -23,6 +23,7 @@
 #define C_ACCENT_INK 0xff062320u
 #define C_ACCENT_BACK 0x735fd4c4u   /* the accent at 45 %: the mark's back lens */
 #define C_OFF        0xff3a4b4eu
+#define C_DANGER     0xffff6b6bu
 
 /* ---- fonts ------------------------------------------------------------- */
 
@@ -240,10 +241,10 @@ static void text_fit(tg_ui *ui, int font, int x, int y, const char *s, int max_w
 
 #define PANEL_X 400
 #define PANEL_W 1120
-#define ROW_H 112
-#define ROW_GAP 14
+#define ROW_H 104
+#define ROW_GAP 12
 #define LIST_Y 300
-#define VISIBLE 5
+#define LIST_BOTTOM 924
 
 /* popup card: opaque (only its rounded corners let the UI show); the edge is the accent
  * at 23 % over the card, mixed in advance */
@@ -309,69 +310,214 @@ static int toggle(tg_ui *ui, int x_end, int y, int on) {
     return SWITCH_W + 20 + ww;
 }
 
+static int row_h(const tg_ui_item *it) {
+    if (it->kind == TG_ITEM_HEADER) return 64;
+    if (it->kind == TG_ITEM_TEXT) return it->detail ? 92 : 64;
+    return ROW_H;
+}
+
+static int row_gap(const tg_ui_item *it) {
+    return it->kind == TG_ITEM_HEADER ? 0 : it->kind == TG_ITEM_TEXT ? 4 : ROW_GAP;
+}
+
+int tg_ui_selectable(const tg_ui_item *it) {
+    return it->kind != TG_ITEM_TEXT && it->kind != TG_ITEM_HEADER;
+}
+
+int tg_ui_move(const tg_ui_item *items, int n, int sel, int dir) {
+    if (sel < 0 || sel >= n) sel = dir < 0 ? 0 : n - 1;
+    if (!dir) {
+        for (int i = 0; i < n; i++) if (tg_ui_selectable(&items[(sel + i) % n])) return (sel + i) % n;
+        return -1;
+    }
+    for (int i = 1; i <= n; i++) {
+        int j = ((sel + dir * i) % n + n) % n;
+        if (tg_ui_selectable(&items[j])) return j;
+    }
+    return -1;
+}
+
+static void dot(tg_ui *ui, int x, int y, uint32_t c) { tg_ui_rect(ui, x, y, 20, 20, 10, c); }
+
+static const char *keys_of(const tg_ui_item *it) {
+    switch (it->kind) {
+    case TG_ITEM_SUBMENU: return "OK  open";
+    case TG_ITEM_TOGGLE: return "OK  switch on/off";
+    case TG_ITEM_CHOICE: return "Left/Right  change";
+    case TG_ITEM_PICKER: return "OK  choose";
+    case TG_ITEM_OPTION: return "OK  pick";
+    case TG_ITEM_SLIDER: return "Left/Right  adjust";
+    case TG_ITEM_ACTION: return "OK  run";
+    default: return NULL;
+    }
+}
+
+static void draw_row(tg_ui *ui, const tg_ui_item *it, int y, int sel) {
+    int h = row_h(it), lh = tg_ui_line_height(ui, TG_FONT_STRONG), bh = tg_ui_line_height(ui, TG_FONT_BODY);
+    int rx = PANEL_X + PANEL_W - 36, lx = PANEL_X + 36;
+    if (it->kind == TG_ITEM_HEADER) {
+        int sh = tg_ui_line_height(ui, TG_FONT_SMALL), ty = y + h - sh - 8;
+        int w = tg_ui_text(ui, TG_FONT_SMALL, PANEL_X + 8, ty, it->label, C_ACCENT);
+        tg_ui_rect(ui, PANEL_X + 8 + w + 20, ty + sh / 2, PANEL_W - w - 28, 2, 0, C_LINE);
+        return;
+    }
+    if (it->kind == TG_ITEM_TEXT) {
+        int tx = PANEL_X + 24, ty = it->detail ? y + 8 : y + (h - bh) / 2;
+        if (it->dot) { dot(ui, tx, ty + (bh - 20) / 2, it->dot); tx += 36; }
+        int vw = 0;
+        if (it->value) {
+            vw = tg_ui_text_width(ui, TG_FONT_STRONG, it->value);
+            int max = (PANEL_W - 48) / 2;
+            if (vw > max) vw = max;
+            text_fit(ui, TG_FONT_STRONG, PANEL_X + PANEL_W - 24 - vw, ty, it->value, vw, C_TEXT);
+        }
+        int max_w = PANEL_X + PANEL_W - 24 - vw - 24 - tx;
+        text_fit(ui, TG_FONT_BODY, tx, ty, it->label, max_w, C_MUTED);
+        if (it->detail) text_fit(ui, TG_FONT_SMALL, tx, ty + bh + 2, it->detail, PANEL_X + PANEL_W - 24 - tx, C_MUTED);
+        tg_ui_rect(ui, PANEL_X + 24, y + h + 1, PANEL_W - 48, 1, 0, C_LINE);
+        return;
+    }
+    if (it->kind == TG_ITEM_ACTION) {
+        uint32_t edge = it->danger ? C_DANGER : sel ? C_ACCENT : C_MUTED;
+        tg_ui_rect(ui, PANEL_X, y, PANEL_W, h, h / 2, sel ? C_ROW_SEL : C_PANEL);
+        tg_ui_outline(ui, PANEL_X, y, PANEL_W, h, h / 2, sel ? 4 : 2, edge);
+        if (sel && it->danger) tg_ui_outline(ui, PANEL_X - 5, y - 5, PANEL_W + 10, h + 10, h / 2 + 5, 3, C_ACCENT);
+        int ty = it->detail ? y + 14 : y + (h - lh) / 2 + 2;
+        int w = tg_ui_text_width(ui, TG_FONT_STRONG, it->label);
+        tg_ui_text(ui, TG_FONT_STRONG, PANEL_X + (PANEL_W - w) / 2, ty, it->label, it->danger ? C_DANGER : C_TEXT);
+        if (it->detail) {
+            int dw = tg_ui_text_width(ui, TG_FONT_SMALL, it->detail);
+            tg_ui_text(ui, TG_FONT_SMALL, PANEL_X + (PANEL_W - dw) / 2, ty + lh + 2, it->detail, C_MUTED);
+        }
+        return;
+    }
+    tg_ui_rect(ui, PANEL_X, y, PANEL_W, h, 20, sel ? C_ROW_SEL : C_ROW);
+    if (sel) tg_ui_outline(ui, PANEL_X - 3, y - 3, PANEL_W + 6, h + 6, 23, 4, C_ACCENT);
+    int ty = it->detail ? y + 16 : y + (h - lh) / 2 + 2;
+    int value_w = 0;
+    if (it->kind == TG_ITEM_TOGGLE) {
+        value_w = toggle(ui, rx, y + (h - SWITCH_H) / 2, it->value && it->value[0] == '1');
+    } else if (it->kind == TG_ITEM_CHOICE && it->value) {
+        int aw = tg_ui_text_width(ui, TG_FONT_STRONG, "‹");
+        int vw = tg_ui_text_width(ui, TG_FONT_STRONG, it->value), cw = vw + 48, ch = lh + 12;
+        int cy = y + (h - ch) / 2, vy = y + (h - lh) / 2 + 2;
+        uint32_t arrows = sel ? C_ACCENT : C_MUTED;
+        value_w = aw + 16 + cw + 16 + aw;
+        tg_ui_text(ui, TG_FONT_STRONG, rx - value_w, vy, "‹", arrows);
+        tg_ui_rect(ui, rx - aw - 16 - cw, cy, cw, ch, ch / 2, C_OFF);
+        tg_ui_text(ui, TG_FONT_STRONG, rx - aw - 16 - cw + 24, vy, it->value, sel ? C_ACCENT : C_TEXT);
+        tg_ui_text(ui, TG_FONT_STRONG, rx - aw, vy, "›", arrows);
+    } else if (it->kind == TG_ITEM_PICKER && it->value) {
+        int vw = tg_ui_text_width(ui, TG_FONT_STRONG, it->value), cw = vw + 24 + 20 + 24 + 20, ch = lh + 12;
+        int max = PANEL_W / 2;
+        if (cw > max) { vw -= cw - max; cw = max; }
+        int cx = rx - cw, cy = y + (h - ch) / 2, vy = y + (h - lh) / 2 + 2;
+        tg_ui_rect(ui, cx, cy, cw, ch, 14, sel ? C_ROW : C_OFF);
+        tg_ui_outline(ui, cx, cy, cw, ch, 14, 2, sel ? C_ACCENT : C_MUTED);
+        text_fit(ui, TG_FONT_STRONG, cx + 24, vy, it->value, vw, sel ? C_ACCENT : C_TEXT);
+        int tx = cx + cw - 24 - 20, ty = cy + ch / 2 - 5;
+        for (int r = 0; r < 10; r++) tg_ui_rect(ui, tx + r, ty + r, 20 - 2 * r, 1, 0, sel ? C_ACCENT : C_MUTED);
+        value_w = cw;
+    } else if (it->kind == TG_ITEM_OPTION) {
+        int r = 34, ox = lx, oy = y + (h - r) / 2;
+        tg_ui_outline(ui, ox, oy, r, r, r / 2, 4, sel ? C_ACCENT : C_MUTED);
+        if (it->value && it->value[0] == '1') tg_ui_rect(ui, ox + 9, oy + 9, r - 18, r - 18, (r - 18) / 2, C_ACCENT);
+        lx += r + 24;
+    } else if (it->kind == TG_ITEM_SLIDER) {
+        int bw = 320, sbh = 12, bx = rx - bw, by = y + (h - sbh) / 2;
+        int span = it->max > it->min ? it->max - it->min : 1;
+        int p = it->pos < it->min ? it->min : it->pos > it->max ? it->max : it->pos;
+        int fill = (int)((long)(p - it->min) * bw / span);
+        tg_ui_rect(ui, bx, by, bw, sbh, sbh / 2, C_OFF);
+        if (fill > 0) tg_ui_rect(ui, bx, by, fill, sbh, sbh / 2, C_ACCENT);
+        tg_ui_rect(ui, bx + fill - 18, by + sbh / 2 - 18, 36, 36, 18, sel ? C_ACCENT : 0xffc9d4d5u);
+        const char *v = it->value ? it->value : "";
+        int tw = tg_ui_text_width(ui, TG_FONT_BODY, v);
+        tg_ui_text(ui, TG_FONT_BODY, bx - 40 - tw, y + (h - bh) / 2 + 2, v, sel ? C_ACCENT : C_TEXT);
+        value_w = bw + 40 + tw + 18;
+    } else if (it->kind == TG_ITEM_SUBMENU) {
+        int tl = tg_ui_line_height(ui, TG_FONT_TITLE), cw = tg_ui_text_width(ui, TG_FONT_TITLE, "›");
+        tg_ui_text(ui, TG_FONT_TITLE, rx - cw, y + (h - tl) / 2, "›", sel ? C_ACCENT : C_MUTED);
+        value_w = cw;
+        if (it->value && *it->value) {
+            int vw = tg_ui_text_width(ui, TG_FONT_BODY, it->value), max = PANEL_W / 2 - cw;
+            if (vw > max) vw = max;
+            text_fit(ui, TG_FONT_BODY, rx - cw - 24 - vw, y + (h - bh) / 2 + 2, it->value, vw, C_MUTED);
+            value_w += 24 + vw;
+        }
+    }
+    if (it->dot) { dot(ui, lx, ty + (lh - 20) / 2, it->dot); lx += 36; }
+    int max_w = PANEL_X + PANEL_W - 36 - value_w - 32 - lx;
+    text_fit(ui, sel ? TG_FONT_STRONG : TG_FONT_BODY, lx, ty, it->label, max_w, C_TEXT);
+    if (it->detail) text_fit(ui, TG_FONT_SMALL, lx, ty + lh + 2, it->detail, max_w, C_MUTED);
+}
+
 void tg_ui_list(tg_ui *ui, const char *title, const char *subtitle, const tg_ui_item *items, int n,
                 int selected, const char *hint) {
     chrome(ui, title, subtitle);
+    int top = subtitle && *subtitle ? LIST_Y : LIST_Y - 30, avail = LIST_BOTTOM - top;
     int first = 0;
-    if (selected >= VISIBLE) first = selected - VISIBLE + 1;
-    for (int i = first; i < n && i < first + VISIBLE; i++) {
-        const tg_ui_item *it = &items[i];
-        int y = LIST_Y + (i - first) * (ROW_H + ROW_GAP);
-        int sel = i == selected;
-        tg_ui_rect(ui, PANEL_X, y, PANEL_W, ROW_H, 20, sel ? C_ROW_SEL : C_ROW);
-        if (sel) tg_ui_outline(ui, PANEL_X - 3, y - 3, PANEL_W + 6, ROW_H + 6, 23, 4, C_ACCENT);
-        int lh = tg_ui_line_height(ui, TG_FONT_STRONG);
-        int ty = it->detail ? y + 16 : y + (ROW_H - lh) / 2 + 2;
-        int value_w = 0;
-        /* value on the right */
-        int rx = PANEL_X + PANEL_W - 36;
-        if (it->kind == TG_ITEM_TOGGLE) {
-            value_w = toggle(ui, rx, y + (ROW_H - SWITCH_H) / 2, it->value && it->value[0] == '1');
-        } else if (it->kind == TG_ITEM_CHOICE && it->value) {
-            /* the value bright and strong between dim arrows: it reads as the current choice */
-            int lw = tg_ui_text_width(ui, TG_FONT_BODY, "‹   "), rw = tg_ui_text_width(ui, TG_FONT_BODY, "   ›");
-            int vw = tg_ui_text_width(ui, TG_FONT_STRONG, it->value);
-            int vy = y + (ROW_H - tg_ui_line_height(ui, TG_FONT_STRONG)) / 2 + 2;
-            int by = y + (ROW_H - tg_ui_line_height(ui, TG_FONT_BODY)) / 2 + 2;
-            uint32_t arrows = sel ? C_ACCENT : C_MUTED;
-            value_w = lw + vw + rw;
-            tg_ui_text(ui, TG_FONT_BODY, rx - value_w, by, "‹", arrows);
-            tg_ui_text(ui, TG_FONT_STRONG, rx - rw - vw, vy, it->value, sel ? C_ACCENT : C_TEXT);
-            tg_ui_text(ui, TG_FONT_BODY, rx - tg_ui_text_width(ui, TG_FONT_BODY, "›"), by, "›", arrows);
-        } else if (it->kind == TG_ITEM_SLIDER) {
-            /* track, filled part, knob; the value (e.g. "120%") left of it */
-            int bw = 320, bh = 12, bx = rx - bw, by = y + (ROW_H - bh) / 2;
-            int span = it->max > it->min ? it->max - it->min : 1;
-            int p = it->pos < it->min ? it->min : it->pos > it->max ? it->max : it->pos;
-            int fill = (int)((long)(p - it->min) * bw / span);
-            tg_ui_rect(ui, bx, by, bw, bh, bh / 2, C_OFF);
-            if (fill > 0) tg_ui_rect(ui, bx, by, fill, bh, bh / 2, C_ACCENT);
-            tg_ui_rect(ui, bx + fill - 18, by + bh / 2 - 18, 36, 36, 18, sel ? C_ACCENT : 0xffc9d4d5u);
-            const char *v = it->value ? it->value : "";
-            int tw = tg_ui_text_width(ui, TG_FONT_BODY, v);
-            tg_ui_text(ui, TG_FONT_BODY, bx - 40 - tw, y + (ROW_H - tg_ui_line_height(ui, TG_FONT_BODY)) / 2 + 2,
-                       v, sel ? C_ACCENT : C_TEXT);
-            value_w = bw + 40 + tw + 18;
-        } else if (it->kind == TG_ITEM_LINK) {
-            const char *v = it->value ? it->value : "";
-            char buf[160];
-            snprintf(buf, sizeof buf, "%s%s›", v, *v ? "   " : "");
-            value_w = tg_ui_text_width(ui, TG_FONT_BODY, buf);
-            tg_ui_text(ui, TG_FONT_BODY, rx - value_w, y + (ROW_H - tg_ui_line_height(ui, TG_FONT_BODY)) / 2 + 2,
-                       buf, C_MUTED);
-        } else if (it->value) {
-            value_w = tg_ui_text_width(ui, TG_FONT_BODY, it->value);
-            tg_ui_text(ui, TG_FONT_BODY, rx - value_w, y + (ROW_H - tg_ui_line_height(ui, TG_FONT_BODY)) / 2 + 2,
-                       it->value, C_MUTED);
+    if (selected >= 0 && selected < n) {
+        for (;;) {
+            int end = 0;
+            for (int i = first; i <= selected; i++) end += row_h(&items[i]) + (i < selected ? row_gap(&items[i]) : 0);
+            if (end <= avail || first == selected) break;
+            first++;
         }
-        int max_w = PANEL_W - 72 - value_w - 32;
-        text_fit(ui, sel ? TG_FONT_STRONG : TG_FONT_BODY, PANEL_X + 36, ty, it->label, max_w, C_TEXT);
-        if (it->detail) text_fit(ui, TG_FONT_SMALL, PANEL_X + 36, ty + lh + 2, it->detail, max_w, C_MUTED);
     }
-    /* scroll marks */
-    if (first > 0) tg_ui_text(ui, TG_FONT_SMALL, PANEL_X + PANEL_W / 2, LIST_Y - 40, "···", C_MUTED);
-    if (first + VISIBLE < n) tg_ui_text(ui, TG_FONT_SMALL, PANEL_X + PANEL_W / 2, LIST_Y + VISIBLE * (ROW_H + ROW_GAP) - 6, "···", C_MUTED);
-    hint_line(ui, hint);
+    int y = top, last = first;
+    for (int i = first; i < n; i++) {
+        if (y + row_h(&items[i]) > top + avail) break;
+        draw_row(ui, &items[i], y, i == selected);
+        y += row_h(&items[i]) + row_gap(&items[i]);
+        last = i + 1;
+    }
+    if (first > 0) tg_ui_text(ui, TG_FONT_SMALL, PANEL_X + PANEL_W / 2, top - 36, "···", C_MUTED);
+    if (last < n) tg_ui_text(ui, TG_FONT_SMALL, PANEL_X + PANEL_W / 2, LIST_BOTTOM - 4, "···", C_MUTED);
+    const char *k = selected >= 0 && selected < n ? keys_of(&items[selected]) : NULL;
+    char line[200];
+    if (k && hint && *hint) snprintf(line, sizeof line, "%s   ·   %s", k, hint);
+    else snprintf(line, sizeof line, "%s", k ? k : hint ? hint : "");
+    hint_line(ui, line);
+}
+
+int tg_ui_pick(tg_ui *ui, const char *title, const char *const *options, int n, int current) {
+    enum { MAX = 64 };
+    tg_ui_item it[MAX];
+    if (n > MAX) n = MAX;
+    for (int i = 0; i < n; i++) it[i] = (tg_ui_item){ .label = options[i], .value = i == current ? "1" : "0", .kind = TG_ITEM_OPTION };
+    int sel = current >= 0 && current < n ? current : 0;
+    for (;;) {
+        tg_ui_list(ui, title, "Choose one", it, n, sel, "Back  cancel");
+        tg_ui_present(ui);
+        int k = tg_ui_key(ui, -1);
+        if (k == TG_UI_UP) sel = (sel + n - 1) % n;
+        else if (k == TG_UI_DOWN) sel = (sel + 1) % n;
+        else if (k == TG_UI_OK || k == TG_UI_RIGHT) return sel;
+        else if (k == TG_UI_BACK || k == TG_UI_LEFT) return -1;
+        else if (k == TG_UI_EXIT) return -2;
+    }
+}
+
+int tg_ui_confirm(tg_ui *ui, const char *title, const char *text, const char *ok, int danger) {
+    chrome(ui, title, NULL);
+    if (text) tg_ui_text(ui, TG_FONT_BODY, PANEL_X, LIST_Y, text, C_MUTED);
+    int lh = tg_ui_line_height(ui, TG_FONT_STRONG), bw = (PANEL_W - 40) / 2, y = LIST_Y + 140;
+    char a[96];
+    snprintf(a, sizeof a, "OK   %s", ok);
+    tg_ui_rect(ui, PANEL_X, y, bw, ROW_H, ROW_H / 2, danger ? C_DANGER : C_ACCENT);
+    int w = tg_ui_text_width(ui, TG_FONT_STRONG, a);
+    tg_ui_text(ui, TG_FONT_STRONG, PANEL_X + (bw - w) / 2, y + (ROW_H - lh) / 2 + 2, a, danger ? 0xffffffffu : C_ACCENT_INK);
+    tg_ui_outline(ui, PANEL_X + bw + 40, y, bw, ROW_H, ROW_H / 2, 3, C_MUTED);
+    w = tg_ui_text_width(ui, TG_FONT_STRONG, "Back   Cancel");
+    tg_ui_text(ui, TG_FONT_STRONG, PANEL_X + bw + 40 + (bw - w) / 2, y + (ROW_H - lh) / 2 + 2, "Back   Cancel", C_TEXT);
+    tg_ui_present(ui);
+    for (;;) {
+        int k = tg_ui_key(ui, -1);
+        if (k == TG_UI_OK) return 1;
+        if (k == TG_UI_BACK) return 0;
+        if (k == TG_UI_EXIT) return -1;
+    }
 }
 
 void tg_ui_message(tg_ui *ui, const char *title, const char *text) {

@@ -9,6 +9,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -102,15 +103,48 @@ static void answer_screencap(tg_ui *ui) {
 
 /* ---- popup mode: frames for core.display ---------------------------------- */
 
+static int holds(pid_t pid, const char *path) {
+    char dir[48], fd[320], to[TGC_PATH_MAX];
+    snprintf(dir, sizeof dir, "/proc/%d/fd", (int)pid);
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    int found = 0;
+    for (struct dirent *e; !found && (e = readdir(d));) {
+        snprintf(fd, sizeof fd, "%s/%s", dir, e->d_name);
+        ssize_t n = readlink(fd, to, sizeof to - 1);
+        if (n <= 0) continue;
+        to[n] = 0;
+        found = !strcmp(to, path);
+    }
+    closedir(d);
+    return found;
+}
+
 static int popup_open(tg_ui *ui) {
     char p[TGC_PATH_MAX], l[TGC_PATH_MAX];
     tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_POPUP);
     tgc_join(l, sizeof l, TG_PATH_RUN, TG_FILE_POPUP_LOCK);
     ui->popup_lock = open(l, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-    if (ui->popup_lock < 0 || flock(ui->popup_lock, LOCK_EX | LOCK_NB) < 0) {
-        ui_log(ui, 'W', "popup: another app has one open");
-        return -1;
+    if (ui->popup_lock < 0) return -1;
+    for (int i = 0; flock(ui->popup_lock, LOCK_EX | LOCK_NB) < 0; i++) {
+        if (i == 0) {
+            char b[24] = "";
+            ssize_t got = pread(ui->popup_lock, b, sizeof b - 1, 0);
+            pid_t old = got > 0 ? (pid_t)atoi(b) : 0;
+            if (old > 1 && old != getpid() && holds(old, l)) {
+                ui_log(ui, 'I', "popup: asking %d to close", (int)old);
+                kill(old, SIGTERM);
+            }
+        }
+        if (i == 75) {
+            ui_log(ui, 'W', "popup: another app has one open");
+            return -1;
+        }
+        usleep(20000);
     }
+    char b[24];
+    int len = snprintf(b, sizeof b, "%d\n", (int)getpid());
+    if (ftruncate(ui->popup_lock, 0) < 0 || pwrite(ui->popup_lock, b, (size_t)len, 0) < 0) {}
     ui->popup_len = sizeof(tg_popup_hdr) + (size_t)POP_W * POP_H * 4;
     ui->popup_fd = open(p, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     if (ui->popup_fd < 0 || ftruncate(ui->popup_fd, (off_t)ui->popup_len) < 0) return -1;
@@ -457,7 +491,7 @@ int tg_ui_key(tg_ui *ui, int timeout_ms) {
     static char *keys, *pos;
     answer_screencap(ui);
     if (!keys) { const char *k = getenv("TG_UI_KEYS"); keys = strdup(k ? k : ""); pos = keys; }
-    while (pos && *pos) {
+    while (!g_stop && pos && *pos) {
         char *tok = pos;
         pos = strchr(pos, ',');
         if (pos) *pos++ = 0;

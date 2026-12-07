@@ -26,10 +26,11 @@
   },
   "assets": ["assets/icon.rgba"],
   "menu": [
-    { "label": "Screen Cast", "subtitle": "Stream to a PC over USB or the network (see Network)", "icon": "assets/icon.rgba",
-      "run": "screencast_bridge", "args": ["toggle"], "priority": 250 },
-    { "label": "Stop Screen Cast and network", "subtitle": "Ends every stream, releases the encoder and takes the goggles' network down", "icon": "assets/icon.rgba",
-      "run": "screencast_bridge", "args": ["stop"], "priority": 251 }
+    { "label": "Screen Cast", "subtitle": "Stream to PC or phone", "icon": "assets/icon.rgba",
+      "run": "screencast_bridge", "args": ["toggle"], "priority": 250,
+      "kind": "toggle", "state": "screencast/bridge.pid" },
+    { "label": "Stop Screen Cast", "subtitle": "And Wi-Fi off", "icon": "assets/icon.rgba",
+      "run": "screencast_bridge", "args": ["stop"], "priority": 251, "kind": "hidden" }
   ],
   "config": {
     "port": { "type": "string", "label": "Stream port", "default": "47800", "live": true, "help": "TCP port of the stream on the network, 1 to 65535." },

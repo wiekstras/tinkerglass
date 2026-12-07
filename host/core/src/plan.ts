@@ -59,7 +59,6 @@ export interface Plan {
   bootStart: boolean;       // arm boot start after the install
 }
 
-/** One line per menu entry: id, priority, label, subtitle, icon, run, args. */
 export function menuText(mods: BundleMod[]): string {
   const clean = (s: string) => s.replace(/[\t\r\n]/g, " ").trim();
   const rows: { prio: number; line: string }[] = [];
@@ -71,6 +70,7 @@ export function menuText(mods: BundleMod[]): string {
         line: [
           `${m.manifest.id}.${i}`, String(e.priority ?? 500), clean(e.label), clean(e.subtitle ?? ""),
           e.icon ? `${root}/${e.icon}` : "", `${root}/bin/${e.run}`, (e.args ?? []).join(" "),
+          ...(e.kind ? [e.kind, e.state ?? ""] : []),
         ].join("\t"),
       });
     });

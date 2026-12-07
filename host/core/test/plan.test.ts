@@ -88,6 +88,22 @@ test("menu file: one line per entry with install-relative paths", async () => {
   assert.equal(line, "pcdisplay.0\t200\tPC Display\tmonitor\tmods/pcdisplay/assets/icon.rgba\tmods/pcdisplay/bin/bridge\t-b");
 });
 
+test("menu file: a kind and its state follow the args; validation refuses bad ones", () => {
+  const base = { schema: 2, id: "cast", name: "Cast", version: "1", summary: "s", build: { bins: { b: { src: ["b.c"] } } } };
+  const m = validateManifest({ ...base, menu: [
+    { label: "Cast", run: "b", args: ["toggle"], priority: 1, kind: "toggle", state: "cast/bridge.pid" },
+    { label: "Stop", run: "b", args: ["stop"], priority: 2, kind: "hidden" },
+    { label: "Plain", run: "b", priority: 3 },
+  ] });
+  assert.deepEqual(menuText([{ manifest: m, files: [] }]).split("\n").filter(Boolean).map((l) => l.split("\t").slice(6)), [
+    ["toggle", "toggle", "cast/bridge.pid"], ["stop", "hidden", ""], [""],
+  ]);
+  assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", kind: "toggle" }] }), /needs state/);
+  assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", kind: "app", state: "a/b" }] }), /only a toggle/);
+  assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", kind: "toggle", state: "../etc" }] }), /bad state/);
+  assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", kind: "menu" }] }), /bad kind/);
+});
+
 test("plan: loader first, core in fixed order, the boot rc in every version", async () => {
   const b = await fixture();
   const p = await makePlan(b, { mods: ["pcdisplay", "background"], bootStart: false }, "01.00.1600");

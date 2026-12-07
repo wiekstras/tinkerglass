@@ -47,7 +47,8 @@ A mod needs code inside the stock UI or a program (or both). Modules whose id st
   },
   "assets": ["assets/*"],               // installed to mods/<id>/assets/
   "menu": [{ "label": "My Tool", "subtitle": "…", "icon": "assets/icon.rgba",
-             "run": "my_tool", "args": ["-x"], "priority": 300 }],
+             "run": "my_tool", "args": ["-x"], "priority": 300,
+             "kind": "app" }],             // app | toggle (+ "state") | action | hidden
   "config": { "enabled": { "type": "bool", "label": "On", "default": true },
               "tone": { "type": "enum", "label": "Tone", "default": "Soft", "options": ["Soft", "Bright"], "live": true },
               "speed": { "type": "int", "label": "Speed", "default": 3, "min": 1, "max": 10, "step": 1 },
@@ -77,6 +78,22 @@ A mod needs code inside the stock UI or a program (or both). Modules whose id st
   screen and the buttons while open, draws into a canvas, and gets keys by name. Preview its
   screens on the PC: build it with `-DTG_HOST` (see `device/core/settings/test`), run it with
   `TG_UI_KEYS=OK,DOWN,…` and `TG_UI_DUMP=/tmp/f-%02d.ppm`.
+  Its list screen draws each row kind so that what a key does shows before the press:
+
+  | Kind | Looks like | Keys |
+  |---|---|---|
+  | `TG_ITEM_SUBMENU` | a row with a large `›` (a dimmed value before it) | OK or Right opens a page |
+  | `TG_ITEM_TOGGLE` | a switch with ON (accent) or OFF (grey, outlined) | OK flips it |
+  | `TG_ITEM_PICKER` | the value on an outlined chip with a down triangle | OK opens `tg_ui_pick`: every option with a radio ring, the current one filled; Up/Down, OK picks, Back cancels |
+  | `TG_ITEM_CHOICE` | `‹ value ›`, the value on a chip (two options) | Left/Right step it |
+  | `TG_ITEM_SLIDER` | a bar with a knob and the value | Left/Right adjust it |
+  | `TG_ITEM_ACTION` | a pill-shaped button, words centred; `danger` red | OK runs it; ask first with `tg_ui_confirm` |
+  | `TG_ITEM_TEXT` | no panel: label dimmed, value bright on the right, optional status `dot` | never selected |
+  | `TG_ITEM_HEADER` | a small accent section title with a rule | never selected |
+
+  `tg_ui_move` skips the rows that cannot be selected; the hint line starts with what the selected
+  row's keys do. The settings app shows an `enum` with more than two options as a picker, two as a
+  choice.
 - Other SDK libraries for `use`: `nanopb` (protobuf runtime), `usbvideo` (the USB video
   interface as a byte stream, one program at a time: `device/lib/usbvideo/tg_usbvideo.h`) and
   `bearssl` (TLS: `tg dev build` downloads the pinned BearSSL release named in
@@ -84,7 +101,13 @@ A mod needs code inside the stock UI or a program (or both). Modules whose id st
   linker keeps what the program calls, about 64 KB for Screen Cast's TLS 1.2 server).
   `use` is for programs (`build.bins`); a preload cannot have it.
 - `data` slots appear as uploads in the app and land in `/data/vendor/tinkerglass/data/<id>/<file>`.
-- In the More menu the mods' entries come first, by `priority` (lower = higher up), and DJI's own entries (Wireless Streaming) after them.
+- The More menu shows only the core entries (Tinkerglass); the mods' entries are in the
+  Tinkerglass list's Controls section, by `priority` (lower = higher up). `kind` says how:
+  `app` (default) is a row with `›` that starts the program and closes the list (the program shows
+  its own screen); `toggle` is a switch that starts the program and stays, on while the pid in the
+  run-root file `state` (e.g. `screencast/bridge.pid`, the pid alone or a `pid=` line) lives;
+  `action` is a button that starts the program; `hidden` is not listed (for launch requests from
+  `tg` or the app).
 - Menu entries start `mods/<id>/bin/<run>` with fork/exec (no shell), in their own session,
   without `LD_PRELOAD`, with `TG_MOD_ID`, `TG_RUN_DIR`, `TG_DATA_DIR`, `TG_CONFIG_FILE` and
   `TG_RUN_ROOT` set.

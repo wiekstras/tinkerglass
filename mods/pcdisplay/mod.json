@@ -28,7 +28,7 @@
   },
   "assets": ["assets/icon.rgba"],
   "menu": [
-    { "label": "PC Display", "subtitle": "Use the goggles as a PC monitor", "icon": "assets/icon.rgba",
+    { "label": "PC Display", "subtitle": "Goggles as PC monitor", "icon": "assets/icon.rgba",
       "run": "pcdisplay_bridge", "args": ["-b"], "priority": 200 }
   ],
   "web": { "panel": "web/Panel.svelte" }

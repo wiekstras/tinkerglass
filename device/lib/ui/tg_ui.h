@@ -66,19 +66,39 @@ int tg_ui_text_width(tg_ui *ui, int font, const char *s);
 int tg_ui_line_height(tg_ui *ui, int font);
 
 /* ---- the standard list screen ----------------------------------------- */
-enum tg_ui_item_kind { TG_ITEM_LINK, TG_ITEM_TOGGLE, TG_ITEM_CHOICE, TG_ITEM_TEXT, TG_ITEM_SLIDER };
+enum tg_ui_item_kind {
+    TG_ITEM_SUBMENU,
+    TG_ITEM_TOGGLE,
+    TG_ITEM_CHOICE,
+    TG_ITEM_TEXT,
+    TG_ITEM_SLIDER,
+    TG_ITEM_ACTION,
+    TG_ITEM_HEADER,
+    TG_ITEM_PICKER,
+    TG_ITEM_OPTION,
+};
 typedef struct {
     const char *label;
     const char *detail;   /* second line or NULL */
-    const char *value;    /* toggle: "1"/"0"; choice: shown between ‹ › ; link: shown dimmed;
-                             slider: the value as text, next to the bar */
+    const char *value;
     int kind;
     int pos, min, max;    /* slider only: the bar shows pos within min..max */
+    uint32_t dot;
+    int danger;
 } tg_ui_item;
-/* Title, subtitle, a list with one selected row (scrolls as needed) and a hint
- * line at the bottom. Draws the whole canvas; call tg_ui_present() after. */
+
+#define TG_UI_DOT_GREY  0xff6b7b7eu
+#define TG_UI_DOT_GREEN 0xff3ec46du
+#define TG_UI_DOT_AMBER 0xffffb020u
+#define TG_UI_DOT_RED   0xffe5484du
+#define TG_UI_DOT_BLUE  0xff3b8cf6u
+
 void tg_ui_list(tg_ui *ui, const char *title, const char *subtitle, const tg_ui_item *items, int n,
                 int selected, const char *hint);
+int tg_ui_selectable(const tg_ui_item *it);
+int tg_ui_move(const tg_ui_item *items, int n, int sel, int dir);
+int tg_ui_pick(tg_ui *ui, const char *title, const char *const *options, int n, int current);
+int tg_ui_confirm(tg_ui *ui, const char *title, const char *text, const char *ok, int danger);
 /* A centred message on the standard background (e.g. "Applying…"). */
 void tg_ui_message(tg_ui *ui, const char *title, const char *text);
 /* A short note in an accent pill at the right end of the next screen's title line (e.g. "Saved"):

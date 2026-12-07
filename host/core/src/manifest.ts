@@ -9,6 +9,8 @@ export interface MenuEntry {
   run: string;            // name of one of build.bins
   args?: string[];
   priority?: number;
+  kind?: "app" | "toggle" | "action" | "hidden";
+  state?: string;
 }
 
 export interface ConfigField {
@@ -96,6 +98,9 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
     if (!e.label) fail("menu entry without label");
     if (!bins.includes(e.run)) fail(`menu entry runs unknown binary ${e.run}`);
     for (const a of e.args ?? []) if (!ARG.test(a)) fail(`bad menu argument ${a}`);
+    if (e.kind !== undefined && !["app", "toggle", "action", "hidden"].includes(e.kind)) fail(`menu entry ${e.label}: bad kind ${e.kind}`);
+    if ((e.kind === "toggle") !== (e.state !== undefined)) fail(`menu entry ${e.label}: a toggle needs state, and only a toggle has one`);
+    if (e.state !== undefined && (!/^[a-z0-9_]+\/[A-Za-z0-9._-]{1,63}$/.test(e.state) || e.state.includes(".."))) fail(`menu entry ${e.label}: bad state ${e.state}`);
   }
   for (const [k, f] of Object.entries(x.config ?? {})) {
     if (!KEY.test(k)) fail(`bad config key ${k}`);

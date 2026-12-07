@@ -571,7 +571,7 @@ async function stdoutErrors(a: Args, run: () => Promise<number>): Promise<number
 }
 
 register("screencast stop", {
-  summary: "stop Screen Cast on the goggles as the menu's \"Stop Screen Cast and network\" does: every stream ends, the encoder and DJI's video channels are released, then the network mod's link goes down (the mods keep running; tg stop stops them all)",
+  summary: "stop Screen Cast on the goggles as the hidden menu entry \"Stop Screen Cast\" does: every stream ends, the encoder and DJI's video channels are released, then the network mod's link goes down (the mods keep running; tg stop stops them all)",
   usage: "tg screencast stop",
   run: async (a, out) => {
     // the second menu entry of mods/screencast/mod.json runs `screencast_bridge stop`
@@ -582,7 +582,7 @@ register("screencast stop", {
 });
 
 register("network", {
-  summary: "show or change the network mod's settings (off; ap: the goggles' own Wi-Fi hotspot; join: they join your Wi-Fi network), checked as the goggles' network program checks them, saved like tg config; the password shows only with --show-psk. More → Network on the goggles turns it on and off",
+  summary: "show or change the network mod's settings (off; ap: the goggles' own Wi-Fi hotspot; join: they join your Wi-Fi network), checked as the goggles' network program checks them, saved like tg config; the password shows only with --show-psk. Tinkerglass → Wi-Fi on the goggles turns it on and off",
   usage: NETWORK_USAGE,
   run: async (a, out) => {
     const r = await config(a, out, "network", toConfig(networkChanges(a.flags)));
