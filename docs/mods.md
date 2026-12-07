@@ -21,7 +21,8 @@ several of these.
 | A web panel | `web.panel` | first-party only |
 
 A mod needs code inside the stock UI or a program (or both). Modules whose id starts with
-`core.` are first-party and always installed (display, menu, settings, hub); nothing else differs.
+`core.` are first-party and always installed (display, menu, settings, hub); their run and data
+folders drop the prefix (`core.hub` → `run/hub/`), and their menu entries stay in the More menu.
 
 ## mod.json
 
