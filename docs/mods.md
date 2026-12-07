@@ -123,6 +123,9 @@ gets each part by declaring it in `home` and writing a status file. The limits (
 `devices`, `errors`, `footer`, `logs`, `sources`, `pills`, `peers`) and the glyph names are in
 `contract/device.json` `home`.
 
+<img src="images/menu/01-home.png" alt="Home on the goggles: Wi-Fi and Screen Cast cards, a row per mod, devices, errors, the LIVE footer" width="600">
+<img src="images/menu/07-dji-home-pills.png" alt="The pills by DJI's readouts: hotspot, its devices, Screen Cast" width="600">
+
 ```json
 "home": {
   "order": 10,                 // place on Home, the footer and among the pills; lower first (default 500)
