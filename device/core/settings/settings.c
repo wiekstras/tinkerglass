@@ -387,21 +387,33 @@ static int request(const char *dir, const char *file, const char *what) {
     return 1;
 }
 
+/* link() never replaces: a request core.menu has not taken yet stays whole, and this one waits
+ * for it to be taken (core.menu claims requests by renaming them away). */
 static int launch_id(const char *id) {
-    char p[TGC_PATH_MAX], line[TXT + 2];
+    char p[TGC_PATH_MAX], side[TGC_PATH_MAX + 16], line[TXT + 2];
     tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_LAUNCH_REQ);
+    snprintf(side, sizeof side, "%s.settings", p);
     int len = snprintf(line, sizeof line, "%s\n", id);
-    if (len < 0 || (size_t)len >= sizeof line || tgc_write_atomic(p, line, (size_t)len, 0644) < 0) {
-        tgc_log('E', "settings", "cannot request %s: %s", id, strerror(errno));
+    int rc = len < 0 || (size_t)len >= sizeof line ? (errno = ENAMETOOLONG, -1) : tgc_write_atomic(side, line, (size_t)len, 0644);
+    for (int64_t t0 = tgc_mono_ms(); rc == 0 && link(side, p) < 0;) {
+        if (errno != EEXIST || tgc_mono_ms() - t0 >= TG_LIMIT_LINK_LAUNCH_TAKE_MS) rc = -1;
+        else tgc_sleep_ms(25);
+    }
+    int err = errno;
+    unlink(side);
+    if (rc < 0) {
+        tgc_log('E', "settings", "cannot request %s: %s", id, err == EEXIST ? "an earlier request was not taken" : strerror(err));
         return 0;
     }
     return 1;
 }
 
-static void toggle_app(app_t *a) {
-    if (a->want >= 0 || !launch_id(a->id)) return;
+static int toggle_app(app_t *a) {
+    if (a->want >= 0) return 1;
+    if (!launch_id(a->id)) return 0;
     a->want = !a->on;
     a->until = tgc_mono_ms() + WANT_MS;
+    return 1;
 }
 
 enum { TAB_HOME, TAB_APPS, TAB_MODS, TAB_LOGS, TAB_SYSTEM, NTABS };
@@ -888,7 +900,10 @@ static int handle_key(tg_ui *ui, console_t *c, const frame_t *f, int key) {
     if (key == TG_UI_LEFT || key == TG_UI_BACK) { c->content = 0; return 0; }
     if (*sel < 0 || (key != TG_UI_OK && key != TG_UI_RIGHT)) return 0;
     if (c->tab == TAB_LOGS) return logs_key(ui, c, key, *sel);
-    if (c->tab == TAB_APPS && g_apps[*sel].kind == APP_TOGGLE) { toggle_app(&g_apps[*sel]); return 0; }
+    if (c->tab == TAB_APPS && g_apps[*sel].kind == APP_TOGGLE) {
+        if (!toggle_app(&g_apps[*sel])) { c->note = "Not started"; c->failed = 1; }
+        return 0;
+    }
     if (key != TG_UI_OK) return 0;
     switch (c->tab) {
     case TAB_HOME: {
@@ -900,7 +915,7 @@ static int handle_key(tg_ui *ui, console_t *c, const frame_t *f, int key) {
     }
     case TAB_APPS:
         if (g_apps[*sel].kind == APP_APP) { c->launch = *sel; return 1; }
-        launch_id(g_apps[*sel].id);
+        if (!launch_id(g_apps[*sel].id)) { c->note = "Not started"; c->failed = 1; }
         break;
     case TAB_MODS:
         c->page = *sel;

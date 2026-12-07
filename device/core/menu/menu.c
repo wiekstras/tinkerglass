@@ -259,19 +259,27 @@ static void launch_request(char *line) {
     launch(&c);
 }
 
+/* The rename claims exactly the request read here: one a writer puts in its place meanwhile
+ * waits for the next turn instead of being unlinked unread. */
+static void take_request(void) {
+    char taken[sizeof g_launch_req + 8];
+    snprintf(taken, sizeof taken, "%s.taken", g_launch_req);
+    if (rename(g_launch_req, taken) < 0) return;
+    int fd = open(taken, O_RDONLY | O_CLOEXEC);
+    char line[512];
+    ssize_t n = fd < 0 ? -1 : read(fd, line, sizeof line - 1);
+    if (fd >= 0) close(fd);
+    unlink(taken);
+    if (n <= 0) return;
+    line[n] = 0;
+    launch_request(line);
+}
+
 static void *launch_worker(void *arg) {
     (void)arg;
     for (;;) {
         usleep(100 * 1000);
-        int fd = open(g_launch_req, O_RDONLY | O_CLOEXEC);
-        if (fd < 0) continue;
-        char line[512];
-        ssize_t n = read(fd, line, sizeof line - 1);
-        close(fd);
-        unlink(g_launch_req);
-        if (n <= 0) continue;
-        line[n] = 0;
-        launch_request(line);
+        take_request();
     }
     return NULL;
 }

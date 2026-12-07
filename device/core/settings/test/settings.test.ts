@@ -438,6 +438,21 @@ test("Apps lists as many entries as core.menu holds: none is left without a laun
   assert.equal(launched(r), `many.${n - 1}\n`);
 });
 
+test("a launch request is never replaced before core.menu takes it", () => {
+  const tools = validateManifest({
+    schema: 2, id: "tools", name: "Tools", version: "1", summary: "s", build: { bins: { tool: { src: ["t.c"] } } },
+    menu: [{ label: "Sync", run: "tool", kind: "action" }, { label: "Clean", run: "tool", kind: "action" }],
+  });
+  const r = withMenu(tools);
+  const s = screens(r, `${APPS},OK,DOWN,OK,BACK,BACK`);
+  assert.equal(launched(r), "tools.0\n", "the first request is still there, whole");
+  assert.deepEqual(s.map((x) => x.note).filter(Boolean), ["Not started"], "the second says it was not sent");
+  assert.deepEqual(readdirSync(join(r, "data/vendor/tinkerglass/run/menu")), ["launch.req"], "no side file left");
+  rmSync(launchReq(r));
+  run(r, `${APPS},DOWN,OK`);
+  assert.equal(launched(r), "tools.1\n", "once taken, the next one goes in");
+});
+
 test("keys: the rail and the content stop at their ends; Right or OK enters, Left or Back leaves, Back on the rail closes", () => {
   const r = withMenu();
   assert.deepEqual(screens(r, "UP,DOWN,DOWN,DOWN,DOWN,DOWN,BACK").map((s) => s.title),
