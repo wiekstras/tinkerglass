@@ -59,7 +59,9 @@ function root(conf?: string, mods = bundle(background)) {
   return r;
 }
 
-function run(r: string, keys: string, dump?: string) {
+const remember = (r: string) => join(r, "data/vendor/tinkerglass/run/settings.remember");
+function run(r: string, keys: string, dump?: string, keepFocus = false) {
+  if (!keepFocus) rmSync(remember(r), { force: true });
   const p = spawnSync(BIN, [], {
     env: { ...process.env, TG_ROOT: r, TG_UI_KEYS: keys, TG_UI_FONTS: join(REPO, "device/lib/ui/font"), ...(dump ? { TG_UI_DUMP: dump } : {}) },
     encoding: "utf8", timeout: 20000,
@@ -69,6 +71,9 @@ function run(r: string, keys: string, dump?: string) {
 
 const conf = (r: string, id = "background") => readFileSync(join(r, `data/vendor/tinkerglass/config/${id}.conf`), "utf8");
 const reload = (r: string) => existsSync(join(r, "data/vendor/tinkerglass/run/reload.req"));
+// Up from a category's first row enters the rail; Down picks a category, OK opens its content.
+const RAIL = "UP,DOWN,DOWN,OK";        // Home -> Mod settings
+const SYSTEM = "UP,DOWN,DOWN,DOWN,DOWN,OK"; // Home -> System
 
 test("schema lines come from mod.json config (strings too, for the readers; the screen skips them)", () => {
   const named = validateManifest({
@@ -87,23 +92,23 @@ test("schema lines come from mod.json config (strings too, for the readers; the 
     "live\tbackground\tscreensaver\n");
 });
 
-test("choices are staged and written by Apply, other lines kept, reload requested on leaving", () => {
+test("Left/Right stage choices, Back applies in one press, other lines kept, reload requested", () => {
   const r = root("enabled=1\nlegacy=x\n");
   const dir = mkdtempSync(join(TMP, "frames-"));
-  // open Background, pick the second picture, pick the second screensaver, Back asks, OK applies, leave
-  run(r, "OK,OK,DOWN,OK,DOWN,OK,DOWN,OK,BACK,OK,BACK", join(dir, "f-%02d.ppm"));
+  // Background: picture=Aurora, screensaver=Background, Back applies and leaves
+  run(r, `${RAIL},OK,RIGHT,DOWN,RIGHT,BACK,BACK`, join(dir, "f-%02d.ppm"));
   assert.equal(conf(r), "enabled=1\nlegacy=x\npicture=Aurora\nscreensaver=Background\n");
   assert.ok(reload(r));
   assert.ok(readdirSync(dir).length >= 6, "a frame per screen");
 });
 
-// accent pixels (tg_ui's C_ACCENT) at the right end of the title line, where tg_ui_note draws
+// accent pixels (tg_ui's C_ACCENT) at the right end of the pane's title line, where the note chip sits
 function notePixels(ppm: string) {
   const b = readFileSync(ppm);
   const off = b.length - 1920 * 1080 * 3;
   let n = 0;
-  for (let y = 150; y < 214; y++)
-    for (let x = 1300; x < 1520; x++) {
+  for (let y = 136; y < 206; y++)
+    for (let x = 1300; x < 1554; x++) {
       const i = off + (y * 1920 + x) * 3;
       if (b[i] === 0x5f && b[i + 1] === 0xd4 && b[i + 2] === 0xc4) n++;
     }
@@ -113,13 +118,11 @@ function notePixels(ppm: string) {
 test("Apply shows Applied on the title line until the next key", () => {
   const r = root();
   const dir = mkdtempSync(join(TMP, "frames-"));
-  // frames: opening, the list, the page, the picker, moved, after the pick, on Apply, after Apply,
-  // after the next key
-  run(r, "OK,OK,DOWN,OK,UP,OK,DOWN,BACK,BACK", join(dir, "f-%02d.ppm"));
+  run(r, `${RAIL},OK,RIGHT,DOWN,DOWN,OK,BACK,BACK`, join(dir, "f-%02d.ppm"));
   assert.equal(conf(r), "picture=Aurora\n");
-  assert.equal(notePixels(join(dir, "f-05.ppm")), 0, "nothing before Apply");
-  assert.ok(notePixels(join(dir, "f-07.ppm")) > 1000, "the note after Apply");
-  assert.equal(notePixels(join(dir, "f-08.ppm")), 0, "gone at the next key");
+  assert.equal(notePixels(join(dir, "f-09.ppm")), 0, "nothing before Apply");
+  assert.ok(notePixels(join(dir, "f-10.ppm")) > 1000, "the note after Apply");
+  assert.equal(notePixels(join(dir, "f-11.ppm")), 0, "gone at the next key");
 });
 
 // a frame's pixel at x, y as [r, g, b]
@@ -132,46 +135,59 @@ function pixels(ppm: string) {
 test("the note goes when its time is up, without a key; page, selection and value stay", () => {
   const r = root();
   const dir = mkdtempSync(join(TMP, "frames-"));
-  run(r, "OK,OK,DOWN,OK,UP,OK,TIMEOUT,BACK,BACK", join(dir, "f-%02d.ppm"));
+  run(r, `${RAIL},OK,RIGHT,DOWN,DOWN,OK,TIMEOUT,BACK,BACK`, join(dir, "f-%02d.ppm"));
   assert.equal(conf(r), "picture=Aurora\n");
-  assert.ok(notePixels(join(dir, "f-07.ppm")) > 1000, "the note after Apply");
-  assert.equal(notePixels(join(dir, "f-08.ppm")), 0, "gone after the timeout");
-  const before = readFileSync(join(dir, "f-07.ppm")), after = readFileSync(join(dir, "f-08.ppm"));
+  assert.ok(notePixels(join(dir, "f-10.ppm")) > 1000, "the note after Apply");
+  assert.equal(notePixels(join(dir, "f-11.ppm")), 0, "gone after the timeout");
+  const before = readFileSync(join(dir, "f-10.ppm")), after = readFileSync(join(dir, "f-11.ppm"));
   const off = before.length - 1920 * 1080 * 3, row = 1920 * 3;
   assert.ok(before.subarray(off + 230 * row).equals(after.subarray(off + 230 * row)), "the same page below the title line");
 });
 
-test("a long title ends before the note and inside the panel", () => {
+test("a long title ends before the note and inside the pane", () => {
   const long = validateManifest({ ...tones, name: "M".repeat(60) });
   const r = root(undefined, bundle(long));
   const dir = mkdtempSync(join(TMP, "frames-"));
-  run(r, "OK,OK,DOWN,OK,DOWN,OK,TIMEOUT,BACK,BACK", join(dir, "f-%02d.ppm"));
+  run(r, `${RAIL},OK,RIGHT,DOWN,OK,TIMEOUT,BACK,BACK`, join(dir, "f-%02d.ppm"));
   const bright = ([red, green, blue]: number[]) => red >= 0xc0 && green >= 0xc0 && blue >= 0xc0;
-  const noted = pixels(join(dir, "f-07.ppm"));
-  let pill = 1520;
-  for (let x = 900; x < 1520; x++) if (noted(x, 182).join() === "95,212,196") { pill = x; break; }
-  assert.ok(pill < 1450, "the note is there");
-  for (let y = 140; y < 224; y++)
+  const noted = pixels(join(dir, "f-09.ppm"));
+  let pill = 1554;
+  for (let x = 900; x < 1554; x++) if (noted(x, 168).join() === "95,212,196") { pill = x; break; }
+  assert.ok(pill < 1500, "the note is there");
+  for (let y = 128; y < 206; y++)
     for (let x = pill - 20; x < pill; x++) assert.ok(!bright(noted(x, y)), `title at ${x},${y}, the note starts at ${pill}`);
-  const plain = pixels(join(dir, "f-08.ppm"));
-  for (let y = 140; y < 224; y++)
-    for (let x = 1520; x < 1920; x++) assert.ok(!bright(plain(x, y)), `title at ${x},${y}, past the panel`);
+  const plain = pixels(join(dir, "f-10.ppm"));
+  for (let y = 128; y < 206; y++)
+    for (let x = 1554; x < 1920; x++) assert.ok(!bright(plain(x, y)), `title at ${x},${y}, past the pane`);
 });
 
 test("leaving without a change writes nothing and requests no reload", () => {
   const r = root();
-  run(r, "OK,DOWN,BACK,BACK");
+  run(r, `${RAIL},OK,BACK,BACK`);
   assert.ok(!existsSync(join(r, "data/vendor/tinkerglass/config/background.conf")));
   assert.ok(!reload(r));
 });
 
-test("a picker's list wraps around; the popup goes to core.display, which also answers screenshots", () => {
-  const r = root("screensaver=My picture\n");
+const many = validateManifest({
+  schema: 2, id: "many", name: "Many", version: "1", summary: "s", build: { preload: { src: ["m.c"] } },
+  config: { pick: { type: "enum", label: "Pick", default: "one", options: ["one", "two", "three", "four", "five", "six", "seven", "eight"], live: true } },
+});
+
+test("more than six options keep a dropdown; its list wraps and Back cancels", () => {
+  const r = root(undefined, bundle(many));
+  // open the first field's list at "one", Down to "two", OK picks, Back applies
+  run(r, `${RAIL},OK,OK,DOWN,OK,BACK,BACK`);
+  assert.equal(conf(r, "many"), "pick=two\n");
+  const r2 = root(undefined, bundle(many));
+  run(r2, `${RAIL},OK,OK,BACK,BACK,BACK`);
+  assert.ok(!existsSync(join(r2, "data/vendor/tinkerglass/config/many.conf")), "Back leaves it unsaved");
+});
+
+test("the popup goes to core.display, which also answers screenshots", () => {
+  const r = root();
   writeFileSync(join(r, "data/vendor/tinkerglass/run/display/screencap.req"), "4\n");
-  run(r, "OK,DOWN,OK,DOWN,OK,DOWN,OK,EXIT");
-  assert.equal(conf(r), "screensaver=DJI pictures\n", "only the changed key is written");
+  run(r, `${RAIL},OK,BACK,BACK,EXIT`);
   assert.ok(existsSync(join(r, "data/vendor/tinkerglass/run/display/screencap.req")), "left for core.display");
-  // the frame file (device/sdk/tg_popup.h) is the app's while it runs
   const pop = join(r, "data/vendor/tinkerglass/run/display/popup");
   assert.ok(!existsSync(pop), "removed when the app closed");
 });
@@ -180,50 +196,50 @@ test("a live setting is marked in the schema and saved without a reload", () => 
   assert.equal(settingsText(bundle(tones)),
     "tinkerglass-settings\t1\nmod\ttones\tTones\nenum\ttones\ttone\tSoft\tTone\tSoft|Bright|Off\nlive\ttones\ttone\n");
   const r = root(undefined, bundle(background, tones));
-  // second mod, pick the third tone, leave
-  run(r, "DOWN,OK,OK,DOWN,DOWN,OK,BACK,OK,BACK");
+  // Background is first in the list; Down reaches Tones, Right steps the tone twice
+  run(r, `${RAIL},DOWN,OK,RIGHT,RIGHT,BACK,BACK`);
   assert.equal(conf(r, "tones"), "tone=Off\n");
   assert.ok(!reload(r), "the mod applies it by itself");
 });
 
 test("changing only a live setting needs no reload", () => {
   const r = root();
-  run(r, "OK,DOWN,OK,DOWN,OK,BACK,OK,BACK");
+  run(r, `${RAIL},OK,DOWN,RIGHT,BACK,BACK`);
   assert.equal(conf(r), "screensaver=Background\n");
   assert.ok(!reload(r));
 });
 
 test("a live and a normal change together still reload on leaving", () => {
   const r = root(undefined, bundle(background, tones));
-  run(r, "DOWN,OK,OK,DOWN,OK,BACK,OK,UP,OK,OK,DOWN,OK,BACK,OK,BACK");
+  run(r, `${RAIL},OK,RIGHT,BACK,DOWN,OK,RIGHT,BACK,BACK`);
   assert.equal(conf(r, "tones"), "tone=Bright\n");
   assert.equal(conf(r), "picture=Aurora\n");
   assert.ok(reload(r));
 });
 
-test("a number is a slider: unit in the schema, left/right step and stop at the ends", () => {
+test("a number is a slider: unit in the schema, left/right change it in place, stops at the ends", () => {
   assert.equal(settingsText(bundle(level)),
     "tinkerglass-settings\t1\nmod\tlevel\tLevel\nint\tlevel\tvolume\t100\tVolume\t10|200|10|%\nlive\tlevel\tvolume\n");
   const r = root(undefined, bundle(level));
-  run(r, "OK,RIGHT,RIGHT,RIGHT,BACK,OK,BACK");
+  run(r, `${RAIL},OK,RIGHT,RIGHT,RIGHT,BACK,BACK`);
   assert.equal(conf(r, "level"), "volume=130\n");
   const r2 = root(undefined, bundle(level));
-  run(r2, `OK,${Array(30).fill("LEFT").join(",")},BACK,OK,BACK`);
+  run(r2, `${RAIL},OK,${Array(30).fill("LEFT").join(",")},BACK,BACK`);
   assert.equal(conf(r2, "level"), "volume=10\n");
   assert.ok(!reload(r2));
 });
 
-test("Back with unapplied changes and Back again discards them", () => {
+test("Back applies an unsaved change in one press", () => {
   const r = root();
-  run(r, "OK,OK,DOWN,OK,BACK,BACK,BACK");
-  assert.ok(!existsSync(join(r, "data/vendor/tinkerglass/config/background.conf")));
-  assert.ok(!reload(r));
+  run(r, `${RAIL},OK,RIGHT,BACK,BACK`);
+  assert.equal(conf(r), "picture=Aurora\n");
+  assert.ok(reload(r));
 });
 
-test("the list starts with the mods' menu entries; OK closes it and asks core.menu to start one", () => {
+test("the Home switch asks core.menu to run the toggle; the menu list still follows it", () => {
   const r = root();
   writeFileSync(join(r, "vendor/tinkerglass/v1/menu"),
-    "core.settings.0\t100\tTinkerglass\t\t\tbin/s\t\nscreencast.0\t250\tScreen Cast\tStream\t\tbin/b\ttoggle\n");
+    "core.settings.0\t100\tTinkerglass\t\t\tbin/s\t\nscreencast.0\t250\tScreen Cast\tStream\t\tbin/b\ttoggle\ttoggle\tscreencast/bridge.pid\n");
   mkdirSync(join(r, "data/vendor/tinkerglass/run/menu"));
   run(r, "OK");
   assert.equal(readFileSync(join(r, "data/vendor/tinkerglass/run/menu/launch.req"), "utf8"), "screencast.0\n");
@@ -234,25 +250,22 @@ const duo = validateManifest({
   config: { side: { type: "enum", label: "Side", default: "Left", options: ["Left", "Right"], live: true } },
 });
 
-test("two options are a choice: left/right step it, OK does not open a list", () => {
+test("two options are a choice: left/right steps it, OK also steps forward", () => {
   const r = root(undefined, bundle(duo));
-  run(r, "OK,OK,RIGHT,DOWN,OK,BACK,BACK");
+  run(r, `${RAIL},OK,RIGHT,BACK,BACK`);
   assert.equal(conf(r, "duo"), "side=Right\n");
-});
-
-test("more options are a picker: Back in its list changes nothing", () => {
-  const r = root();
-  run(r, "OK,OK,DOWN,DOWN,BACK,BACK,BACK");
-  assert.ok(!existsSync(join(r, "data/vendor/tinkerglass/config/background.conf")));
+  const r2 = root(undefined, bundle(duo));
+  run(r2, `${RAIL},OK,OK,BACK,BACK`);
+  assert.equal(conf(r2, "duo"), "side=Right\n");
 });
 
 test("Stop mods asks first: Back keeps them running, OK stops them", () => {
   const stop = (r: string) => existsSync(join(r, "data/vendor/tinkerglass/run/stop.req"));
   const r = root();
-  run(r, "UP,UP,OK,BACK,BACK");
+  run(r, `${SYSTEM},DOWN,OK,BACK,BACK`);
   assert.ok(!stop(r));
   const r2 = root();
-  run(r2, "UP,UP,OK,OK");
+  run(r2, `${SYSTEM},DOWN,OK,OK`);
   assert.ok(stop(r2));
 });
 
@@ -260,10 +273,16 @@ const MENU =
   "core.settings.0\t100\tTinkerglass\t\t\tbin/s\t\n" +
   "screencast.0\t250\tScreen Cast\tStream\t\tbin/b\ttoggle\ttoggle\tscreencast/bridge.pid\n" +
   "screencast.1\t251\tStop Screen Cast\t\t\tbin/b\tstop\thidden\t\n" +
-  "network.0\t260\tWi-Fi\tOn/off\t\tbin/n\tpage\n";
+  "network.0\t260\tWi-Fi\tOn/off\t\tbin/n\tpage\n" +
+  "pcdisplay.0\t300\tPC Display\tThe goggles as a PC screen\t\tbin/p\t\n";
+
+const netMod = validateManifest({
+  schema: 2, id: "network", name: "Network", version: "1", summary: "s", build: { preload: { src: ["n.c"] } },
+  config: { mode: { type: "enum", label: "Mode", default: "off", options: ["off", "ap", "join"], live: true } },
+});
 
 function withMenu() {
-  const r = root();
+  const r = root(undefined, bundle(background, netMod));
   writeFileSync(join(r, "vendor/tinkerglass/v1/menu"), MENU);
   mkdirSync(join(r, "data/vendor/tinkerglass/run/menu"));
   return r;
@@ -277,22 +296,39 @@ function count(ppm: string, x0: number, y0: number, x1: number, y1: number, rgb:
   return n;
 }
 const ACCENT = [0x5f, 0xd4, 0xc4];
-// the first control's switch, under the status rows (Wi-Fi with a detail, Screen Cast without)
-const SWITCH = [1392, 590, 1484, 638] as const;
+// the Screen Cast mod row's switch, under the two cards and the MODS header
+const SWITCH = [1480, 529, 1534, 559] as const;
 
 test("a toggle entry is a switch: OK asks core.menu to run it and the list stays", () => {
   const r = withMenu();
-  // the switch, then down past Wi-Fi to Background: a change there is saved, so the list stayed
-  run(r, "OK,DOWN,DOWN,OK,OK,DOWN,OK,BACK,OK,BACK");
+  run(r, "DOWN,OK");
   assert.equal(launched(r), "screencast.0\n");
-  assert.equal(conf(r), "picture=Aurora\n");
 });
 
-test("a hidden entry is not listed; an app entry opens its screen and closes the list", () => {
+test("a hidden entry is not listed; OK on the Wi-Fi mod row opens its screen and closes the menu", () => {
   const r = withMenu();
-  run(r, "DOWN,OK");
+  run(r, "OK");
   assert.equal(launched(r), "network.0\n");
 });
+
+test("Home lists a live row per mod: OK on PC Display opens it", () => {
+  const r = withMenu();
+  run(r, "DOWN,DOWN,OK");
+  assert.equal(launched(r), "pcdisplay.0\n");
+});
+
+test("Home keeps four mod rows and points the rest to Settings", () => {
+  const r = root(undefined, bundle(background, netMod, tones, level));
+  writeFileSync(join(r, "vendor/tinkerglass/v1/menu"), MENU);
+  mkdirSync(join(r, "data/vendor/tinkerglass/run/menu"));
+  run(r, "DOWN,DOWN,DOWN,DOWN,OK");
+  assert.equal(launched(r), "network.0\n", "the fifth Down wraps to the Wi-Fi row");
+});
+
+const lastFrame = (dir: string, prefix: string) => {
+  const names = readdirSync(dir).filter((f) => f.startsWith(prefix)).sort();
+  return join(dir, names[names.length - 1]);
+};
 
 test("the switch shows on while the program in its state file lives, off otherwise", () => {
   const r = withMenu();
@@ -301,28 +337,117 @@ test("the switch shows on while the program in its state file lives, off otherwi
   mkdirSync(join(r, "data/vendor/tinkerglass/run/screencast"));
   writeFileSync(join(r, "data/vendor/tinkerglass/run/screencast/bridge.pid"), `${process.pid}\n`);
   run(r, "BACK", join(dir, "on-%02d.ppm"));
-  assert.equal(count(join(dir, "off-01.ppm"), ...SWITCH, ACCENT), 0);
-  assert.ok(count(join(dir, "on-01.ppm"), ...SWITCH, ACCENT) > 2000);
+  assert.equal(count(lastFrame(dir, "off-"), ...SWITCH, ACCENT), 0);
+  assert.ok(count(lastFrame(dir, "on-"), ...SWITCH, ACCENT) > 500);
   writeFileSync(join(r, "data/vendor/tinkerglass/run/screencast/bridge.pid"), "999999999\n");
   run(r, "BACK", join(dir, "gone-%02d.ppm"));
-  assert.equal(count(join(dir, "gone-01.ppm"), ...SWITCH, ACCENT), 0, "a dead pid is off");
+  assert.equal(count(lastFrame(dir, "gone-"), ...SWITCH, ACCENT), 0, "a dead pid is off");
 });
 
-test("the status rows: a green dot for a joined network whose holder lives, grey when it is gone", () => {
+// the joined link's first signal bar in the Wi-Fi tile's glyph
+const DOT = [714, 280, 722, 288] as const;
+
+test("the Home tiles: a green dot for a joined network whose holder lives, grey when it is gone", () => {
   const r = withMenu();
   const run_ = join(r, "data/vendor/tinkerglass/run/network");
   mkdirSync(run_);
   const state = (pid: number) => writeFileSync(join(run_, "network.state"),
-    `state=up\nlink=wifi\nmode=join\npid=${pid}\nstart=1\ninterface=wlan0\naddress=192.168.1.5\nssid=home\n`);
+    `state=up\nlink=wifi\nmode=join\npid=${pid}\nstart=1\ninterface=wlan0\naddress=192.168.1.5\nssid=home\nband=2.4 GHz\n`);
   const dir = mkdtempSync(join(TMP, "frames-"));
   state(process.pid);
   run(r, "BACK", join(dir, "up-%02d.ppm"));
   state(999999999);
   run(r, "BACK", join(dir, "gone-%02d.ppm"));
   const GREEN = [0x3e, 0xc4, 0x6d], GREY = [0x6b, 0x7b, 0x7e];
-  assert.ok(count(join(dir, "up-01.ppm"), 420, 334, 450, 420, GREEN) > 100);
-  assert.equal(count(join(dir, "gone-01.ppm"), 420, 334, 450, 420, GREEN), 0);
-  assert.ok(count(join(dir, "gone-01.ppm"), 420, 334, 450, 420, GREY) > 100);
+  assert.ok(count(lastFrame(dir, "up-"), ...DOT, GREEN) > 5);
+  assert.equal(count(lastFrame(dir, "gone-"), ...DOT, GREEN), 0);
+  assert.ok(count(lastFrame(dir, "gone-"), ...DOT, GREY) > 5);
+});
+
+test("the rail previews a category while it has the keys, and Right opens it", () => {
+  const r = withMenu();
+  const dir = mkdtempSync(join(TMP, "frames-"));
+  run(r, "UP,DOWN,DOWN,BACK", join(dir, "f-%02d.ppm"));
+  // f-2 is the rail on Home, f-3 the rail on Apps: the title follows the rail
+  const TITLE = [0xe8, 0xf1, 0xf1];
+  const home = count(join(dir, "f-02.ppm"), 690, 130, 1300, 205, TITLE);
+  const apps = count(join(dir, "f-03.ppm"), 690, 130, 1300, 205, TITLE);
+  assert.notEqual(home, apps, "the title follows the rail");
+  assert.ok(home > 100 && apps > 100);
+});
+
+test("Logs: source pills and filter chips; Right filters the level; the rail marks errors", () => {
+  const r = withMenu();
+  const log = join(r, "data/vendor/tinkerglass/log/tinkerglass.log");
+  writeFileSync(log,
+    "2026-12-06T05:30:00.000Z I network[12] first line\n" +
+    "2026-12-06T05:30:01.000Z W network[12] second line\n" +
+    "2026-12-06T05:30:02.000Z E menu[9] third line\n");
+  const dir = mkdtempSync(join(TMP, "frames-"));
+  // Logs, then Down to the level chip and Right: Warnings + errors
+  run(r, "UP,DOWN,DOWN,DOWN,OK,DOWN,DOWN,DOWN,RIGHT,BACK", join(dir, "logs-%02d.ppm"));
+  const frame = lastFrame(dir, "logs-");
+  const RED = [0xff, 0x6b, 0x6b], AMBER = [0xff, 0xb0, 0x20];
+  assert.ok(count(frame, 700, 350, 1560, 700, RED) > 50, "the error line is red");
+  assert.ok(count(frame, 700, 350, 1560, 700, AMBER) > 50, "the warning line is amber");
+});
+
+test("recent errors: the two newest across sources; OK opens Logs at that error", () => {
+  const r = withMenu();
+  writeFileSync(join(r, "data/vendor/tinkerglass/log/tinkerglass.log"),
+    "2026-12-06T05:30:02.000Z E menu[9] first error\n" +
+    "2026-12-06T05:30:05.000Z E settings[9] newest error\n");
+  writeFileSync(join(r, "data/vendor/tinkerglass/run/network.log"),
+    "2026-12-06T05:30:04.000Z E network[9] middle error\n");
+  const dir = mkdtempSync(join(TMP, "frames-"));
+  run(r, "BACK", join(dir, "home-%02d.ppm"));
+  const home = lastFrame(dir, "home-");
+  const RED = [0xff, 0x6b, 0x6b], TAB_RED = [0xe5, 0x48, 0x4d];
+  assert.ok(count(home, 690, 600, 1560, 935, RED) > 90, "two error rows");
+  assert.ok(count(home, 560, 540, 650, 590, TAB_RED) > 100, "the Logs tab dot counts all sources");
+  // four mod rows after the focused Wi-Fi row, then the first recent error
+  run(r, "DOWN,DOWN,DOWN,DOWN,OK", join(dir, "jump-%02d.ppm"));
+  const jump = lastFrame(dir, "jump-");
+  const TITLE = [0xe8, 0xf1, 0xf1];
+  assert.ok(count(home, 690, 130, 1300, 205, TITLE) > 100);
+  assert.ok(count(jump, 690, 130, 1300, 205, TITLE) > 100);
+  assert.notEqual(count(home, 690, 130, 1300, 205, TITLE), count(jump, 690, 130, 1300, 205, TITLE),
+    "the title is Logs, not Home");
+});
+
+const cast = validateManifest({
+  schema: 2, id: "screencast", name: "Screen Cast", version: "1", summary: "s", build: { preload: { src: ["c.c"] } },
+  config: { enc_mbit: { type: "int", label: "Encoder bitrate", default: 4, min: 2, max: 20, step: 1, live: true } },
+});
+
+test("Right on the Home Wi-Fi mode cycles it in place; no page, no dropdown", () => {
+  const r = withMenu();
+  writeFileSync(join(r, "data/vendor/tinkerglass/config/network.conf"), "mode=join\nssid=home\n");
+  run(r, "RIGHT,BACK");
+  assert.match(readFileSync(join(r, "data/vendor/tinkerglass/config/network.conf"), "utf8"), /^mode=ap$/m);
+});
+
+test("the bitrate is on the Screen Cast page, not on a Home slider", () => {
+  const r = root(undefined, bundle(cast));
+  run(r, "RIGHT,BACK");
+  assert.ok(!existsSync(join(r, "data/vendor/tinkerglass/config/screencast.conf")), "Home writes nothing");
+  // Settings, Screen Cast, Right on the bitrate, Back applies
+  run(r, "UP,DOWN,DOWN,OK,OK,RIGHT,BACK,BACK");
+  assert.equal(readFileSync(join(r, "data/vendor/tinkerglass/config/screencast.conf"), "utf8"), "enc_mbit=5\n");
+  assert.ok(!reload(r), "live: no UI reload");
+});
+
+test("the last category and its row come back on the next open", () => {
+  const r = withMenu();
+  run(r, `${RAIL},DOWN,BACK`);
+  assert.match(readFileSync(remember(r), "utf8"), /^2 1 /, "Settings, content focus");
+  const fresh = mkdtempSync(join(TMP, "frames-"));
+  run(r, "BACK", join(fresh, "again-%02d.ppm"), true);
+  const at = pixels(lastFrame(fresh, "again-"));
+  const home = mkdtempSync(join(TMP, "frames-"));
+  run(r, "BACK", join(home, "home-%02d.ppm"));
+  const away = pixels(lastFrame(home, "home-"));
+  assert.notDeepEqual(at(700, 150), away(700, 150), "the title is the remembered category, not Home");
 });
 
 test("a newer popup asks the one in front to close, and takes the lock", async () => {

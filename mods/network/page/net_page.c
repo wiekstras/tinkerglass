@@ -18,33 +18,35 @@
 #include "tgc.h"
 
 #define REFRESH_MS 1500
-#define ROWS 28
+#define MAX_ROWS 64
 
-static char g_text[ROWS][3][320];
-static tg_ui_item g_items[ROWS];
-static int g_n;
+static char g_text[192][192];
+static int g_textn;
 
-static tg_ui_item *row(int kind, const char *label, const char *value, const char *fmt, ...) __attribute__((format(printf, 4, 5)));
-static tg_ui_item *row(int kind, const char *label, const char *value, const char *fmt, ...) {
-    static tg_ui_item spare;
-    if (g_n >= ROWS) return &spare;
-    snprintf(g_text[g_n][0], sizeof g_text[g_n][0], "%s", label);
-    snprintf(g_text[g_n][2], sizeof g_text[g_n][2], "%s", value ? value : "");
-    g_text[g_n][1][0] = 0;
-    if (fmt) {
-        va_list ap;
-        va_start(ap, fmt);
-        vsnprintf(g_text[g_n][1], sizeof g_text[g_n][1], fmt, ap);
-        va_end(ap);
-    }
-    g_items[g_n] = (tg_ui_item){ .label = g_text[g_n][0], .detail = g_text[g_n][1][0] ? g_text[g_n][1] : NULL,
-                                 .value = value ? g_text[g_n][2] : NULL, .kind = kind };
-    return &g_items[g_n++];
+static const char *tf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static const char *tf(const char *fmt, ...) {
+    char *b = g_text[g_textn++ % 192];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, 192, fmt, ap);
+    va_end(ap);
+    return b;
+}
+
+enum { DO_NONE, DO_WIFI, DO_MODE };
+
+typedef struct { tg_ui_item it[MAX_ROWS]; int do_[MAX_ROWS]; int n; } frame_t;
+
+static void add(frame_t *f, int do_, tg_ui_item it) {
+    if (f->n >= MAX_ROWS) return;
+    f->it[f->n] = it;
+    f->do_[f->n] = do_;
+    f->n++;
 }
 
 static int viewers(void) {
-    char p[NET_PATH_MAX];
-    snprintf(p, sizeof p, "%s/screencast/viewers", TG_PATH_RUN);
+    char p[TGC_PATH_MAX];
+    tgc_join(p, sizeof p, TG_PATH_RUN, "screencast/viewers");
     FILE *f = fopen(p, "re");
     int n = -1;
     if (f) { if (fscanf(f, "%d", &n) != 1) n = -1; fclose(f); }
@@ -52,83 +54,150 @@ static int viewers(void) {
 }
 
 static void cast_where(char *out, size_t n) {
-    char p[NET_PATH_MAX];
-    snprintf(p, sizeof p, "%s/screencast/net", TG_PATH_RUN);
-    if (sys_read(p, out, n) <= 0) out[0] = 0;
+    char p[TGC_PATH_MAX];
+    tgc_join(p, sizeof p, TG_PATH_RUN, "screencast/net");
+    if (tgc_read(p, out, n) < 0) out[0] = 0;
     out[strcspn(out, "\n")] = 0;
 }
 
 static const char *const MODES[] = { "off", "ap", "join" };
 static const char *const MODE_NAMES[] = { "Off", "Hotspot", "Join a network" };
 
-enum { DO_NONE, DO_WIFI, DO_MODE };
-static int g_do[ROWS];
+static const char *const SOURCE_LABEL[] = { "Off", "Hotspot", "Join" };
 
-static void build(const net_summary_t *m) {
-    g_n = 0;
+enum { TAB_CONNECTION, TAB_RADIO, TAB_DEVICES, NTABS };
+
+static const char *g_note;
+
+static int sig_bars(const net_summary_t *m) {
+    if (!m->sig.have_rssi) return 0;
+    return m->sig.rssi >= -55 ? 4 : m->sig.rssi >= -65 ? 3 : m->sig.rssi >= -75 ? 2 : 1;
+}
+
+static const char *status_label(const net_summary_t *m, int up, int ap) {
+    if (!up) return NULL;
+    if (ap) return "AP";
+    if (m->sig.have_rssi && m->sig.rssi < TG_STATUS_BADGE_WEAK_DBM) return "WEAK";
+    return "JOIN";
+}
+
+static void status_tile(frame_t *f, const net_summary_t *m) {
     int up = !strcmp(m->state, "up"), ap = !strcmp(m->mode, "ap");
     int busy = !strcmp(m->state, "starting") || !strcmp(m->state, "stopping");
-    tg_ui_item *it;
-    row(TG_ITEM_HEADER, "STATUS", NULL, NULL);
+    uint32_t dot;
+    const char *value, *detail;
     if (up) {
-        it = row(TG_ITEM_TEXT, "Wi-Fi", "", "%s", *m->address ? m->address : "no address yet");
-        snprintf(g_text[g_n - 1][2], sizeof g_text[0][2], "%s %s", ap ? "Hosting" : "Joined", m->ssid);
-        it->dot = TG_UI_DOT_GREEN;
-        if (!ap && m->sig.have_rssi && m->sig.rssi < TG_STATUS_BADGE_WEAK_DBM) it->dot = TG_UI_DOT_AMBER;
-    } else if (busy) {
-        it = row(TG_ITEM_TEXT, "Wi-Fi", m->state[2] == 'a' ? (m->mode[0] == 'a' ? "Starting hotspot…" : "Connecting…") : "Turning off…", NULL);
-        it->dot = TG_UI_DOT_AMBER;
-    } else if (m->cfg.mode != NET_OFF && *m->last_error) {
-        it = row(TG_ITEM_TEXT, "Wi-Fi", "Failed", "%s", m->last_error);
-        it->dot = TG_UI_DOT_RED;
-    } else {
-        it = row(TG_ITEM_TEXT, "Wi-Fi", "Off", NULL);
-        it->dot = TG_UI_DOT_GREY;
-    }
-    char where[80];
-    int nv = m->screencast ? viewers() : -1;
-    if (m->screencast) cast_where(where, sizeof where);
-    if (!m->screencast) it = row(TG_ITEM_TEXT, "Screen Cast", "Off", "Switch it in Tinkerglass");
-    else if (nv >= 0) it = row(TG_ITEM_TEXT, "Screen Cast", "", "%s", *where ? where : "starting");
-    else it = row(TG_ITEM_TEXT, "Screen Cast", "On", "%s", *where ? where : "starting");
-    if (m->screencast && nv >= 0) snprintf(g_text[g_n - 1][2], sizeof g_text[0][2], "%d watching", nv);
-    it->dot = !m->screencast ? TG_UI_DOT_GREY : nv > 0 ? TG_UI_DOT_GREEN : TG_UI_DOT_BLUE;
-
-    row(TG_ITEM_HEADER, "CONTROLS", NULL, NULL);
-    if (m->cfg.mode == NET_OFF && !up && !busy) {
-        row(TG_ITEM_TEXT, "Wi-Fi switch", "unavailable", "Choose a mode below first");
-    } else if (busy) {
-        row(TG_ITEM_TEXT, "Wi-Fi switch", "wait", "%s", m->state);
-    } else {
-        g_do[g_n] = DO_WIFI;
-        row(TG_ITEM_TOGGLE, "Wi-Fi", up ? "1" : "0", "%s", m->cfg.mode == NET_AP ? "Hotspot" : "Join");
-        if (m->cfg.mode != NET_OFF && m->cfg.ssid[0])
-            snprintf(g_text[g_n - 1][1], sizeof g_text[0][1], "%s \"%s\"", m->cfg.mode == NET_AP ? "Hotspot" : "Join", m->cfg.ssid);
-    }
-    g_do[g_n] = DO_MODE;
-    row(TG_ITEM_PICKER, "Mode", MODE_NAMES[m->cfg.mode], "Applies at once");
-    if (*m->problem) row(TG_ITEM_TEXT, "Settings problem", NULL, "%s", m->problem);
-
-    if (up) {
-        row(TG_ITEM_HEADER, "DETAILS", NULL, NULL);
-        char v[64];
+        dot = TG_UI_DOT_GREEN;
+        value = ap ? m->ssid : tf("Joined %s", m->ssid);
         if (ap) {
-            snprintf(v, sizeof v, "%d", m->nclients);
-            row(TG_ITEM_TEXT, "Devices on hotspot", v, NULL);
-            for (int i = 0; i < m->nclients; i++) row(TG_ITEM_TEXT, "", m->clients[i], NULL);
+            detail = tf("%s  ·  %d device%s", *m->address ? m->address : "no address yet",
+                        m->nclients, m->nclients == 1 ? "" : "s");
         } else if (m->sig.have_rssi) {
-            snprintf(v, sizeof v, "%d dBm", m->sig.rssi);
-            row(TG_ITEM_TEXT, "Signal", v, "%d Mbit/s", m->sig.link_mbps);
+            detail = tf("%s  ·  %s GHz  ·  %d dBm", *m->address ? m->address : "no address yet",
+                        *m->sig.band ? m->sig.band : "?", m->sig.rssi);
+            dot = m->sig.rssi < TG_STATUS_BADGE_WEAK_DBM ? TG_UI_DOT_AMBER : dot;
+        } else {
+            detail = tf("%s%s%s", *m->address ? m->address : "no address yet",
+                        m->band != BAND_AUTO ? "  ·  " : "", m->band != BAND_AUTO ? band_text(m->band) : "");
         }
-        if (m->sig.freq_mhz > 0) {
-            snprintf(v, sizeof v, "%s GHz, channel %d", m->sig.band, m->sig.channel);
-            row(TG_ITEM_TEXT, "Radio", v, NULL);
-        }
-        snprintf(v, sizeof v, "%ld s", (long)(time(NULL) - m->since));
-        row(TG_ITEM_TEXT, "Up for", v, NULL);
+    } else if (busy) {
+        dot = TG_UI_DOT_AMBER;
+        value = m->state[2] == 'a' ? (m->mode[0] == 'a' ? "Starting hotspot…" : "Connecting…") : "Turning off…";
+        detail = "";
+    } else if (m->cfg.mode != NET_OFF && *m->last_error) {
+        dot = TG_UI_DOT_RED;
+        value = "Failed";
+        detail = m->last_error;
+    } else {
+        dot = TG_UI_DOT_GREY;
+        value = "Off";
+        detail = m->cfg.mode == NET_OFF ? "Mode is off" : "Not up";
     }
-    row(TG_ITEM_TEXT, "Name, password, band, channels", NULL, "Tinkerglass  ›  Mod settings  ›  Network, or the PC app");
-    for (int i = 0; i < g_n; i++) if (!tg_ui_selectable(&g_items[i])) g_do[i] = DO_NONE;
+    add(f, DO_NONE, (tg_ui_item){ .label = "Wi-Fi", .value = value, .detail = detail, .kind = TG_ITEM_TILE,
+                                 .dot = dot, .tag = status_label(m, up, ap),
+                                 .icon = up ? (ap ? TG_ICON_ROUTER : TG_ICON_SIGNAL)
+                                       : m->cfg.mode != NET_OFF && *m->last_error ? TG_ICON_FAULT : TG_ICON_SIGNAL,
+                                 .level = !ap ? sig_bars(m) : -1 });
+}
+
+static void build_connection(frame_t *f, const net_summary_t *m) {
+    int up = !strcmp(m->state, "up");
+    int busy = !strcmp(m->state, "starting") || !strcmp(m->state, "stopping");
+    add(f, DO_NONE, (tg_ui_item){ .label = "CONTROLS", .kind = TG_ITEM_HEADER });
+    if (m->cfg.mode == NET_OFF && !up && !busy) {
+        add(f, DO_NONE, (tg_ui_item){ .label = "Wi-Fi switch", .value = "unavailable",
+                                     .detail = "Choose a mode first", .kind = TG_ITEM_TEXT });
+    } else if (busy) {
+        add(f, DO_NONE, (tg_ui_item){ .label = "Wi-Fi switch", .value = "wait", .detail = m->state,
+                                     .kind = TG_ITEM_TEXT });
+    } else {
+        add(f, DO_WIFI, (tg_ui_item){ .label = "Wi-Fi", .kind = TG_ITEM_TOGGLE, .value = up ? "1" : "0",
+                                     .detail = tf("%s%s", m->cfg.mode == NET_AP ? "Hotspot" : "Join",
+                                                  m->cfg.ssid[0] ? tf(" \"%.24s\"", m->cfg.ssid) : "") });
+    }
+    add(f, DO_MODE, (tg_ui_item){ .label = "Mode", .value = MODE_NAMES[m->cfg.mode], .kind = TG_ITEM_PICKER,
+                                 .detail = "Applies at once" });
+    if (*m->problem)
+        add(f, DO_NONE, (tg_ui_item){ .label = "Problem", .detail = m->problem, .kind = TG_ITEM_TEXT });
+    add(f, DO_NONE, (tg_ui_item){ .label = "Name, password, band and channels live in Settings",
+                                 .detail = "Tinkerglass  ›  Settings  ›  Network, or the PC app",
+                                 .kind = TG_ITEM_TEXT });
+}
+
+static void build_radio(frame_t *f, const net_summary_t *m) {
+    int up = !strcmp(m->state, "up"), ap = !strcmp(m->mode, "ap");
+    if (up && m->sig.have_rssi) {
+        add(f, DO_NONE, (tg_ui_item){ .label = "Signal", .value = tf("%d dBm", m->sig.rssi),
+                                     .detail = tf("%s%s", m->sig.link_mbps > 0 ? tf("%d Mbit/s", m->sig.link_mbps) : "",
+                                                  m->sig.freq_mhz > 0 ? tf("  ·  channel %d", m->sig.channel) : ""),
+                                     .kind = TG_ITEM_TILE, .icon = TG_ICON_SIGNAL, .level = sig_bars(m),
+                                     .dot = m->sig.rssi < TG_STATUS_BADGE_WEAK_DBM ? TG_UI_DOT_AMBER : TG_UI_DOT_GREEN,
+                                     .tag = m->sig.rssi < TG_STATUS_BADGE_WEAK_DBM ? "WEAK" : "GOOD" });
+    } else {
+        add(f, DO_NONE, (tg_ui_item){ .label = "Signal", .value = up ? "not measured" : "no link",
+                                     .detail = up ? "Wi-Fi links report strength; the hotspot does not" : "Bring Wi-Fi up first",
+                                     .kind = TG_ITEM_TILE, .dot = up ? TG_UI_DOT_BLUE : TG_UI_DOT_GREY });
+    }
+    add(f, DO_NONE, (tg_ui_item){ .label = "DETAILS", .kind = TG_ITEM_HEADER });
+    add(f, DO_NONE, (tg_ui_item){ .label = "Band", .value = band_text(m->band), .kind = TG_ITEM_TEXT });
+    add(f, DO_NONE, (tg_ui_item){ .label = "Interface", .value = *m->ifname ? m->ifname : "—", .kind = TG_ITEM_TEXT });
+    if (m->sig.freq_mhz > 0)
+        add(f, DO_NONE, (tg_ui_item){ .label = "Frequency", .value = tf("%d MHz", m->sig.freq_mhz), .kind = TG_ITEM_TEXT });
+    if (up && m->since > 0)
+        add(f, DO_NONE, (tg_ui_item){ .label = "Up for", .value = tf("%ld min", (long)(time(NULL) - m->since) / 60),
+                                     .kind = TG_ITEM_TEXT });
+    add(f, DO_NONE, (tg_ui_item){ .label = "Radio", .value = ap ? "hostapd" : "wpa_supplicant", .kind = TG_ITEM_TEXT });
+}
+
+static void build_devices(frame_t *f, const net_summary_t *m) {
+    int up = !strcmp(m->state, "up"), ap = !strcmp(m->mode, "ap");
+    int nv = m->screencast ? viewers() : -1;
+    char where[96] = "";
+    if (m->screencast) cast_where(where, sizeof where);
+    if (up && ap)
+        add(f, DO_NONE, (tg_ui_item){ .label = "Hotspot", .value = tf("%d device%s", m->nclients, m->nclients == 1 ? "" : "s"),
+                                     .detail = tf("on %s", *m->address ? m->address : "the hotspot"),
+                                     .kind = TG_ITEM_TILE, .dot = m->nclients ? TG_UI_DOT_GREEN : TG_UI_DOT_GREY,
+                                     .icon = TG_ICON_PERSON, .tag = "AP" });
+    add(f, DO_NONE, (tg_ui_item){ .label = "Screen Cast", .value = !m->screencast ? "Off" :
+                                 nv > 0 ? tf("%d watching", nv) : "On, no viewers",
+                                 .detail = !m->screencast ? "Switch it in Tinkerglass" :
+                                 nv >= 0 && *where ? tf("viewer at %s", where) : "waiting for a viewer",
+                                 .kind = TG_ITEM_TILE, .icon = TG_ICON_CAST, .level = nv > 0,
+                                 .dot = !m->screencast ? TG_UI_DOT_GREY : nv > 0 ? TG_UI_DOT_GREEN : TG_UI_DOT_BLUE,
+                                 .tag = *where ? "LAN" : m->screencast ? "USB" : NULL });
+    add(f, DO_NONE, (tg_ui_item){ .label = "HOTSPOT CLIENTS", .kind = TG_ITEM_HEADER });
+    if (!up || !ap) {
+        add(f, DO_NONE, (tg_ui_item){ .label = "No hotspot running",
+                                     .detail = "The goggles join a network instead; clients are the router's",
+                                     .kind = TG_ITEM_TEXT });
+    } else if (!m->nclients) {
+        add(f, DO_NONE, (tg_ui_item){ .label = "No devices yet", .detail = "Phones and PCs appear here as they connect",
+                                     .kind = TG_ITEM_TEXT });
+    } else {
+        for (int i = 0; i < m->nclients; i++)
+            add(f, DO_NONE, (tg_ui_item){ .label = m->clients[i], .detail = "connected to the hotspot", .kind = TG_ITEM_TEXT });
+    }
 }
 
 /* by its own path, not /proc/self/exe: the holder it leaves is found by its process name, which exec takes from
@@ -179,6 +248,42 @@ static int page_take(void) {
     return -1;
 }
 
+static void mode_step(tg_ui *ui, const net_summary_t *m, int dir) {
+    int to = ((int)m->cfg.mode + dir + 3) % 3;
+    if (to == (int)m->cfg.mode) return;
+    const char *key = "mode";
+    if (tgc_cfg_set(TG_NETWORK_MOD, 1, &key, &MODES[to], NULL, NULL, 0) < 0) {
+        tgc_log('E', "network", "cannot save the mode: %s", strerror(errno));
+        return;
+    }
+    int up = !strcmp(m->state, "up");
+    if (up) {
+        tg_ui_message(ui, tf("Wi-Fi: %s…", MODE_NAMES[to]), "Switching the link");
+        tg_ui_present(ui);
+        network("down");
+    }
+    if (to != NET_OFF) {
+        tg_ui_message(ui, tf("Wi-Fi: %s…", MODE_NAMES[to]), up ? "Bringing the link up" : NULL);
+        tg_ui_present(ui);
+        network("up");
+    }
+    g_note = "Saved";
+}
+
+static void live_lines(tg_ui_line *live, int *nl, const net_summary_t *m) {
+    int nv = m->screencast ? viewers() : -1;
+    *nl = 0;
+    const char *w = !strcmp(m->state, "up") ? (m->mode[0] == 'a' ? "Hotspot" : "Joined")
+                  : !strcmp(m->state, "starting") ? "Starting" : !strcmp(m->state, "stopping") ? "Stopping"
+                  : *m->last_error ? "Failed" : "Off";
+    uint32_t wd = !strcmp(m->state, "up") ? TG_UI_DOT_GREEN
+                : (!strcmp(m->state, "starting") || !strcmp(m->state, "stopping")) ? TG_UI_DOT_AMBER
+                : m->cfg.mode == NET_OFF ? TG_UI_DOT_GREY : *m->last_error ? TG_UI_DOT_RED : TG_UI_DOT_GREY;
+    live[(*nl)++] = (tg_ui_line){ .label = "Wi-Fi", .value = w, .dot = wd };
+    live[(*nl)++] = (tg_ui_line){ .label = "Cast", .value = !m->screencast ? "Off" : nv > 0 ? tf("%d watching", nv) : "On",
+                                 .dot = !m->screencast ? TG_UI_DOT_GREY : nv > 0 ? TG_UI_DOT_GREEN : TG_UI_DOT_BLUE };
+}
+
 int net_page(void) {
     int lock = page_take();
     if (lock < 0) return 1;
@@ -187,32 +292,91 @@ int net_page(void) {
         close(lock);
         return 1;
     }
-    int sel = -1;
+    int tab = TAB_CONNECTION, focus = 1;
+    int sel[NTABS] = { 0, 0, 0 };
     for (;;) {
+        g_textn = 0;
         net_summary_t m;
         net_summary(&m);
-        build(&m);
-        sel = tg_ui_move(g_items, g_n, sel, 0);
-        tg_ui_list(ui, "Wi-Fi", NULL, g_items, g_n, sel, "Back  close");
+        frame_t f = { 0 };
+        int nv = m.screencast ? viewers() : -1;
+        status_tile(&f, &m);
+        switch (tab) {
+        case TAB_CONNECTION: build_connection(&f, &m); break;
+        case TAB_RADIO: build_radio(&f, &m); break;
+        default: build_devices(&f, &m); break;
+        }
+        int *selp = &sel[tab];
+        *selp = tg_ui_move(f.it, f.n, *selp, 0);
+        int up = !strcmp(m.state, "up");
+        tg_ui_tab tabs[NTABS] = {
+            { .label = "Wi-Fi", .icon = TG_ICON_WIFI, .value = SOURCE_LABEL[m.cfg.mode] },
+            { .label = "Radio", .icon = TG_ICON_SIGNAL, .value = m.band != BAND_AUTO ? tf("%s GHz", m.band == BAND_24 ? "2.4" : "5") : NULL },
+            { .label = "Devices", .icon = TG_ICON_DEVICES,
+              .value = !strcmp(m.mode, "ap") && up ? tf("%d", m.nclients) : nv > 0 ? tf("%d", nv) : NULL },
+        };
+        tg_ui_line live[2];
+        int nlive = 0;
+        live_lines(live, &nlive, &m);
+        tg_ui_head head = { .crumb = "TINKERGLASS" };
+        if (tab == TAB_CONNECTION) {
+            head.title = "Wi-Fi";
+            head.subtitle = m.cfg.mode == NET_OFF ? "Mode is off: Wi-Fi follows the Mode setting" : "On/off and the mode; applies at once";
+            head.status = up ? "link up" : "link down";
+        } else if (tab == TAB_RADIO) {
+            head.title = "Radio";
+            head.subtitle = "Where the radio is and how strong the link is";
+            head.status = band_text(m.band);
+        } else {
+            head.title = "Devices";
+            head.subtitle = "Who is on your hotspot and who is watching";
+        }
+        head.note = g_note;
+        g_note = NULL;
+        tg_ui_screen sc = { .tabs = tabs, .ntabs = NTABS, .tab = tab, .focus = focus, .dim_rail = 0,
+                            .head = head, .live = live, .nlive = nlive, .items = f.it, .n = f.n, .sel = *selp,
+                            .hint = "UP/DOWN  move   ·   Back  close" };
+        tg_ui_pane(ui, &sc);
         tg_ui_present(ui);
         int k = tg_ui_key(ui, REFRESH_MS);
         if (k == TG_UI_EXIT || k == TG_UI_BACK) break;
-        if (k == TG_UI_UP || k == TG_UI_DOWN) {
-            int to = tg_ui_move(g_items, g_n, sel, k == TG_UI_UP ? -1 : 1);
-            if (to >= 0) sel = to;
-        } else if (k == TG_UI_OK && sel >= 0 && g_do[sel] == DO_WIFI) {
-            int up = !strcmp(m.state, "up");
+        if (focus == 0) {
+            if (k == TG_UI_UP || k == TG_UI_DOWN) {
+                tab = (tab + (k == TG_UI_UP ? -1 : 1) + NTABS) % NTABS;
+            } else if (k == TG_UI_RIGHT || k == TG_UI_OK || k == TG_UI_LEFT) {
+                focus = 1;
+            }
+            continue;
+        }
+        if (k == TG_UI_UP) {
+            int first = tg_ui_move(f.it, f.n, 0, 0);
+            if (sel[tab] == first) { focus = 0; continue; }
+            sel[tab] = tg_ui_move(f.it, f.n, sel[tab], -1);
+            continue;
+        }
+        if (k == TG_UI_DOWN) {
+            sel[tab] = tg_ui_move(f.it, f.n, sel[tab], 1);
+            continue;
+        }
+        if (sel[tab] < 0 || sel[tab] >= f.n) continue;
+        int do_ = f.do_[sel[tab]];
+        if (k == TG_UI_LEFT || k == TG_UI_RIGHT) {
+            if (do_ == DO_WIFI) {
+                tg_ui_message(ui, up ? "Turning Wi-Fi off…" : "Turning Wi-Fi on…", NULL);
+                tg_ui_present(ui);
+                network(up ? "down" : "up");
+            } else if (do_ == DO_MODE) {
+                mode_step(ui, &m, k == TG_UI_LEFT ? -1 : 1);
+            }
+            continue;
+        }
+        if (k != TG_UI_OK) continue;
+        if (do_ == DO_WIFI) {
             tg_ui_message(ui, up ? "Turning Wi-Fi off…" : "Turning Wi-Fi on…", NULL);
             tg_ui_present(ui);
             network(up ? "down" : "up");
-        } else if (k == TG_UI_OK && sel >= 0 && g_do[sel] == DO_MODE) {
-            int to = tg_ui_pick(ui, "Mode", MODE_NAMES, 3, m.cfg.mode);
-            if (to == -2) break;
-            if (to >= 0 && to != (int)m.cfg.mode) {
-                const char *key = "mode";
-                if (tgc_cfg_set(TG_NETWORK_MOD, 1, &key, &MODES[to], NULL, NULL, 0) < 0)
-                    tgc_log('E', "network", "cannot save the mode: %s", strerror(errno));
-            }
+        } else if (do_ == DO_MODE) {
+            mode_step(ui, &m, 1);
         }
     }
     tg_ui_close(ui);

@@ -54,8 +54,8 @@ test("all off: three muted pills, always there, right-aligned", () => {
   assert.deepEqual(s.tone, [GREY, GREY, GREY]);
   assert.deepEqual(s.count, [-1, -1, -1]);
   assert.deepEqual(s.x, [76, 140, 204]);
-  // fill in the middle of the pill's edge band, the edge, the glyph in muted grey
-  const [fill, edge, glyph] = px([OFF], [[s.x[0] + 4, 20], [s.x[0] + 30, 0], [s.x[0] + 28, 31]]);
+  // fill in the middle of the pill's edge band, the edge, the first bar in muted grey
+  const [fill, edge, glyph] = px([OFF], [[s.x[0] + 4, 20], [s.x[0] + 30, 0], [s.x[0] + 16, 31]]);
   assert.equal(fill, GREY_FILL);
   assert.notEqual(edge, GREY_FILL);
   assert.equal(glyph, MUTED);
@@ -65,7 +65,7 @@ test("all off: three muted pills, always there, right-aligned", () => {
 test("joined: green network, the rest muted; a stale holder turns it grey", () => {
   const s = slots([JOIN, ROW]);
   assert.deepEqual(s.tone, [GREEN, GREY, GREY]);
-  const [fill, glyph] = px([JOIN, ROW], [[s.x[0] + 4, 20], [s.x[0] + 28, 31]]);
+  const [fill, glyph] = px([JOIN, ROW], [[s.x[0] + 4, 20], [s.x[0] + 40, 31]]);
   assert.equal(fill, FILL[GREEN]);
   assert.equal(glyph, INK);
   assert.deepEqual(slots([JOIN, ROW, "stat " + stat(1234, "network", "S", 1000)]).tone, [GREY, GREY, GREY]);
@@ -80,12 +80,16 @@ test("amber below the weak threshold, while starting or stopping; red after a fa
   assert.equal(slots([JOIN, ROW, "failed 1"]).tone[0], GREEN, "a link that is up wins");
 });
 
-test("the hotspot draws an antenna, a joined network a fan, also when off (the configured mode)", () => {
-  // the antenna's mast runs through the middle below its waves; the fan has nothing there
+test("the hotspot draws an antenna, a joined network four strength bars, also when off", () => {
+  // the antenna's mast runs through the middle below its waves; the joined glyph has no mast there
   const mast = (lines: string[]) => { const s = slots(lines); return px(lines, [[s.x[0] + 28, 24]])[0]; };
   assert.equal(mast([AP]), INK);
   assert.notEqual(mast([JOIN, ROW]), INK);
   assert.equal(mast([OFF, "configured ap"]), MUTED);
+  // the fourth bar is filled only when the link is strong; +40 is its centre
+  const bar4 = (lines: string[]) => { const s = slots(lines); return px(lines, [[s.x[0] + 40, 31]])[0]; };
+  assert.equal(bar4([JOIN, ROW]), INK, "-55 dBm: four bars");
+  assert.notEqual(bar4([JOIN, WEAK]), INK, "-75 dBm: two bars");
 });
 
 test("hotspot clients come from the complete ARP rows on its interface", () => {

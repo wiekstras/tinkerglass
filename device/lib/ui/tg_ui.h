@@ -76,6 +76,16 @@ enum tg_ui_item_kind {
     TG_ITEM_HEADER,
     TG_ITEM_PICKER,
     TG_ITEM_OPTION,
+    TG_ITEM_TILE,         /* a large live readout: consecutive tiles share the row */
+    TG_ITEM_HERO,         /* a compact live card: consecutive heroes share the row */
+    TG_ITEM_LIVE,         /* one line of a live list: icon, label, reading, switch; h sets its height */
+    TG_ITEM_ROW,          /* a slim reading: icon, label, value, tag; not selectable */
+    TG_ITEM_ALERT,        /* a slim selectable line: level chip, text, time, an open chevron */
+    TG_ITEM_NOTE,         /* a slim non-selectable line of text */
+    TG_ITEM_SEGMENT,      /* a pill in the pane's filter strip; value "1" when it is the one in use */
+    TG_ITEM_FILTER,       /* a pill at the filter strip's right; label is the current choice */
+    TG_ITEM_BAR,          /* the apply bar, pinned under the pane's content */
+    TG_ITEM_LOG,          /* one log line: label the text, value the time, pos the level */
 };
 typedef struct {
     const char *label;
@@ -83,8 +93,16 @@ typedef struct {
     const char *value;
     int kind;
     int pos, min, max;    /* slider only: the bar shows pos within min..max */
+    int icon;             /* a status glyph instead of the dot (tiles), see tg_ui_icon */
+    int level;            /* the glyph's level, e.g. signal bars 0..4 */
     uint32_t dot;
     int danger;
+    const char *tag;      /* a small chip beside the label ("live", "1 watching") or NULL */
+    const char *was;      /* the value before the edit, shown while editing */
+    int editing;          /* the row holds the in-place value editor */
+    int sw;               /* LIVE: a switch, 0 off, 1 on; -1 none */
+    int h;                /* LIVE, ROW, ALERT: an explicit row height, 0 for the kind's default */
+    const char *keys;     /* this row's key hint instead of the kind's default */
 } tg_ui_item;
 
 #define TG_UI_DOT_GREY  0xff6b7b7eu
@@ -105,5 +123,68 @@ void tg_ui_message(tg_ui *ui, const char *title, const char *text);
  * call it before tg_ui_list or tg_ui_message, which cut the title short of it. `text` must stay
  * valid until then; the note shows on that screen only. */
 void tg_ui_note(tg_ui *ui, const char *text);
+
+/* ---- the two-pane screen ------------------------------------------------ */
+enum tg_ui_icon {
+    TG_ICON_NONE,
+    TG_ICON_HOME,
+    TG_ICON_APPS,
+    TG_ICON_SETTINGS,
+    TG_ICON_SYSTEM,
+    TG_ICON_WIFI,
+    TG_ICON_CAST,
+    TG_ICON_SIGNAL,
+    TG_ICON_ROUTER,
+    TG_ICON_DEVICES,
+    TG_ICON_LOGS,
+    TG_ICON_FAULT,
+    TG_ICON_PERSON,
+    TG_ICON_DISPLAY,
+    TG_ICON_PICTURE,
+};
+
+typedef struct {
+    const char *label;
+    int icon;
+    uint32_t dot;         /* a status dot before the label, 0 for none */
+    const char *value;    /* small text at the tile's right (a count, "up") or NULL */
+} tg_ui_tab;
+
+typedef struct {
+    const char *label;
+    const char *value;
+    uint32_t dot;
+} tg_ui_line;
+
+typedef struct {
+    const char *crumb;    /* small caps above the title, e.g. "Settings  ›  Background" */
+    const char *title;
+    const char *subtitle;
+    const char *note;     /* a transient chip on the title line (see tg_ui_note) */
+    const char *status;   /* a live summary at the right of the subtitle */
+} tg_ui_head;
+
+typedef struct {
+    const tg_ui_tab *tabs;
+    int ntabs, tab;
+    int focus;            /* 0 the rail takes the keys, 1 the content */
+    int dim_rail;         /* a page over the rail: it is shown but not reachable */
+    tg_ui_head head;
+    const tg_ui_line *live;  /* up to two live lines at the rail's foot */
+    int nlive;
+    const tg_ui_item *items;
+    int n, sel;
+    const char *hint;     /* after the key hint, e.g. "Back  close" */
+} tg_ui_screen;
+
+/* Draw a screen: a rail of categories and the live content of the focused one. Clears the
+ * canvas and draws the card. */
+void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s);
+/* The selected row's box in the last tg_ui_pane, for hanging a dropdown under it. */
+int tg_ui_row_box(tg_ui *ui, int *x, int *y, int *w, int *h);
+/* A list under that row over the last screen; returns the chosen index, -1 on Back, -2 on exit. */
+int tg_ui_dropdown(tg_ui *ui, const char *title, const char *const *options, int n, int current);
+/* A modal over the last screen: 1 for `ok`, 0 for `alt` (or Back), -1 on exit. */
+int tg_ui_dialog(tg_ui *ui, const char *title, const char *text, const char *ok, const char *alt, int danger);
 
 #endif

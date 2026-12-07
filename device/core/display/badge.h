@@ -224,10 +224,16 @@ static inline int badge_count(int slot, const badge_state *s) {
     return -1;
 }
 
+/* the bars the joined link's glyph shows, 1..4; 0 when it has no reading */
+static inline int badge_strength(const badge_state *s) {
+    if (!s->have_rssi) return 0;
+    return s->rssi_dbm >= -55 ? 4 : s->rssi_dbm >= -65 ? 3 : s->rssi_dbm >= -75 ? 2 : 1;
+}
+
 static inline int badge_same(const badge_state *a, const badge_state *b, int weak_dbm) {
     for (int i = 0; i < BADGE_SLOTS; i++)
         if (badge_tone(i, a, weak_dbm) != badge_tone(i, b, weak_dbm) || badge_count(i, a) != badge_count(i, b)) return 0;
-    return a->ap == b->ap;
+    return a->ap == b->ap && badge_strength(a) == badge_strength(b);
 }
 
 static inline int badge_slot_on(badge_show show, int slot, const badge_state *s, int weak_dbm) {
@@ -353,6 +359,26 @@ static inline void badge_slots(badge_show show, const badge_state *s, int weak_d
     }
 }
 
+/* four bars: how strong a joined link is (the tone says how healthy it is) */
+static inline void badge_bars(uint32_t *o, int w, int h, int gx, int gy, int strength, uint32_t ink) {
+    static const int hs[4] = { 8, 14, 20, 26 };
+    for (int i = 0; i < 4; i++) {
+        uint32_t c = i < strength ? ink : ((ink & 0x00ffffffu) | 0x55000000u);
+        int x0 = gx + 4 + i * 8;
+        badge_rect(o, w, h, x0, gy + 27 - hs[i], x0 + 5, gy + 27, c);
+    }
+}
+
+static inline void badge_person(uint32_t *o, int w, int h, int gx, int gy, uint32_t ink) {
+    badge_pill(o, w, h, gx + 7, gy + 2, gx + 23, gy + 17, 7, ink);
+    badge_pill(o, w, h, gx + 2, gy + 18, gx + 28, gy + 28, 5, ink);
+}
+
+static inline void badge_bang(uint32_t *o, int w, int h, int gx, int gy, uint32_t ink) {
+    badge_rect(o, w, h, gx + 14, gy + 2, gx + 22, gy + 19, ink);
+    badge_rect(o, w, h, gx + 14, gy + 23, gx + 22, gy + 28, ink);
+}
+
 static inline void badge_render(uint32_t *out, int w, int h, badge_show show, const badge_state *s, int weak_dbm) {
     int x[BADGE_SLOTS];
     memset(out, 0, (size_t)w * (size_t)h * 4);
@@ -364,7 +390,9 @@ static inline void badge_render(uint32_t *out, int w, int h, badge_show show, co
         badge_pill(out, w, h, x[i], 0, x[i] + sw, h, 10, badge_fill[tone]);
         if (tone == BADGE_GREY) badge_pill_edge(out, w, h, x[i], 0, x[i] + sw, h, 10, 2, BADGE_EDGE);
         int gx = x[i] + BADGE_PAD, gy = (h - 28) / 2;
-        if (i == BADGE_NET && s->ap) {
+        if (i == BADGE_NET && s->failed) {
+            badge_bang(out, w, h, gx, gy, ink);
+        } else if (i == BADGE_NET && s->ap) {
             int cx = gx + 18, cy = gy + 9;
             badge_rect(out, w, h, cx - 3, cy - 3, cx + 3, cy + 3, ink);
             badge_arc(out, w, h, cx, cy, 10, 3, 1, ink);
@@ -372,17 +400,14 @@ static inline void badge_render(uint32_t *out, int w, int h, badge_show show, co
             badge_rect(out, w, h, cx - 2, cy, cx + 2, gy + 28, ink);
             badge_rect(out, w, h, cx - 7, gy + 25, cx + 7, gy + 28, ink);
         } else if (i == BADGE_NET) {
-            int cx = gx + 18, cy = gy + 27;
-            badge_rect(out, w, h, cx - 3, cy - 6, cx + 3, cy, ink);
-            badge_arc(out, w, h, cx, cy, 14, 4, 0, ink);
-            badge_arc(out, w, h, cx, cy, 23, 4, 0, ink);
+            badge_bars(out, w, h, gx, gy, !s->have_rssi ? 1 : badge_strength(s), ink);
         } else if (i == BADGE_CAST) {
             badge_frame(out, w, h, gx + 2, gy, gx + 34, gy + 21, 3, ink);
             badge_rect(out, w, h, gx + 15, gy + 21, gx + 21, gy + 25, ink);
             badge_rect(out, w, h, gx + 9, gy + 25, gx + 27, gy + 28, ink);
+            if (s->cast_on) badge_rect(out, w, h, gx + 25, gy + 4, gx + 31, gy + 10, ink);
         } else {
-            badge_frame(out, w, h, gx + 10, gy, gx + 26, gy + 28, 3, ink);
-            badge_rect(out, w, h, gx + 16, gy + 22, gx + 20, gy + 25, ink);
+            badge_person(out, w, h, gx, gy, ink);
         }
         int n = badge_count(i, s);
         if (n < 0) continue;

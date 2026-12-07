@@ -67,6 +67,7 @@
     "video_lock": "video.lock",
     "bridge_log": "bridge.log",
     "launch_req": "menu/launch.req",
+    "settings_remember": "settings.remember",
     "popup": "display/popup",
     "popup_lock": "display/popup.lock",
     "hub": "core/bin/tinkerglass_hub",

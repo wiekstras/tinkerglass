@@ -954,14 +954,17 @@ function pageRoot(conf: string) {
 const pageRun = (p: ReturnType<typeof pageRoot>, keys: string) =>
   spawnSync(PAGE, ["page"], { env: { ...envOf(p.e), TG_ROOT: p.tg, TG_UI_FONTS: join(REPO, "device/lib/ui/font"), TG_UI_KEYS: keys }, timeout: 30000 });
 
-test("page: the Mode picker saves the mode it picks; Back in it saves nothing", () => {
+test("page: Left/Right change the Mode in place and apply it; Back alone changes nothing", () => {
   const p = pageRoot("mode=off\n");
-  // with mode off the switch is read-only, so Mode is the first row OK reaches
-  assert.equal(pageRun(p, "OK,DOWN,OK,BACK").status, 0);
+  // with mode off the switch is read-only, so Mode is the first row the keys reach
+  assert.equal(pageRun(p, "RIGHT,BACK").status, 0);
   assert.match(readFileSync(p.e.conf, "utf8"), /^mode=ap$/m);
   const q = pageRoot("mode=off\n");
-  assert.equal(pageRun(q, "OK,DOWN,BACK,BACK").status, 0);
-  assert.equal(readFileSync(q.e.conf, "utf8"), "mode=off\n");
+  assert.equal(pageRun(q, "LEFT,BACK").status, 0);
+  assert.match(readFileSync(q.e.conf, "utf8"), /^mode=join$/m);
+  const r = pageRoot("mode=off\n");
+  assert.equal(pageRun(r, "BACK").status, 0);
+  assert.equal(readFileSync(r.e.conf, "utf8"), "mode=off\n");
 });
 
 test("page: OK on the Wi-Fi switch brings the link up, again takes it down", async () => {

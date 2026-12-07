@@ -68,6 +68,7 @@
 #define TG_FILE_VIDEO_LOCK "video.lock"
 #define TG_FILE_BRIDGE_LOG "bridge.log"
 #define TG_FILE_LAUNCH_REQ "menu/launch.req"
+#define TG_FILE_SETTINGS_REMEMBER "settings.remember"
 #define TG_FILE_POPUP "display/popup"
 #define TG_FILE_POPUP_LOCK "display/popup.lock"
 #define TG_FILE_HUB "core/bin/tinkerglass_hub"
