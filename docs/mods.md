@@ -54,6 +54,7 @@ A mod needs code inside the stock UI or a program (or both). Modules whose id st
               "speed": { "type": "int", "label": "Speed", "default": 3, "min": 1, "max": 10, "step": 1 },
               "style": { "type": "enum", "label": "Style", "default": "Calm", "options": ["Calm", "Lively"] } },
   "data": { "image": { "label": "Picture", "accept": "image/*", "file": "pic.jpg", "max_kb": 2048 } },
+  "home": { "glyph": "signal", "idle": "Off", "card": true, "footer": "Mine" },  // see Home below
   "web": { "panel": "web/Panel.svelte" } // first-party mods only
 }
 ```
@@ -102,15 +103,66 @@ A mod needs code inside the stock UI or a program (or both). Modules whose id st
   `use` is for programs (`build.bins`); a preload cannot have it.
 - `data` slots appear as uploads in the app and land in `/data/vendor/tinkerglass/data/<id>/<file>`.
 - The More menu shows only the core entries (Tinkerglass); the mods' entries are in the
-  Tinkerglass list's Controls section, by `priority` (lower = higher up). `kind` says how:
+  Tinkerglass console's Apps category, by `priority` (lower = higher up), and on its Home (below).
+  `kind` says how:
   `app` (default) is a row with `›` that starts the program and closes the list (the program shows
   its own screen); `toggle` is a switch that starts the program and stays, on while the pid in the
   run-root file `state` (e.g. `screencast/bridge.pid`, the pid alone or a `pid=` line) lives;
   `action` is a button that starts the program; `hidden` is not listed (for launch requests from
-  `tg` or the app).
+  `tg`, the app or a Home `cycle`).
 - Menu entries start `mods/<id>/bin/<run>` with fork/exec (no shell), in their own session,
   without `LD_PRELOAD`, with `TG_MOD_ID`, `TG_RUN_DIR`, `TG_DATA_DIR`, `TG_CONFIG_FILE` and
   `TG_RUN_ROOT` set.
+
+## Home
+
+The Tinkerglass console (core.settings) opens on Home: up to `cards` cards at the top, a row per
+mod, DEVICES & VIEWERS, RECENT ERRORS; its rail has a LIVE footer, and its Logs category a source
+pill per log. core.display draws pills by DJI's own readouts. None of it knows a mod by name: a mod
+gets each part by declaring it in `home` and writing a status file. The limits (`cards`, `mods`,
+`devices`, `errors`, `footer`, `logs`, `sources`, `pills`, `peers`) and the glyph names are in
+`contract/device.json` `home`.
+
+```json
+"home": {
+  "order": 10,                 // place on Home, the footer and among the pills; lower first (default 500)
+  "glyph": "signal",           // signal router wifi cast display picture person devices fault settings
+  "status": "status",          // the file in run/<id>/ the mod writes (default "status")
+  "idle": "Off",               // the reading while there is no live status
+  "hint": "Mode is off",       // the line under it
+  "card": true,                // a card at the top of Home
+  "footer": "Wi-Fi",           // a line in the rail's LIVE footer, with this label
+  "pills": ["signal", "person"],             // pills by DJI's readouts; these glyphs in grey while idle
+  "cycle": { "key": "mode", "entry": 1 },    // Left/Right on its row step this enum setting, then run menu[1]
+  "logs": [{ "label": "Network", "file": "network.log" }]   // files in run/<id>/ for the Logs screen
+}
+```
+
+Every mod with menu entries or settings has a Home row anyway; `home` adds the rest. The row's
+label is the first menu entry that is not hidden (else the mod's name). OK on it opens the mod's
+`app` entry, else flips its `toggle`, else runs its `action`, else opens its settings page.
+Left/Right step `cycle` (saved at once; `entry`, usually a hidden one, applies it), else flip the
+toggle. Rows past `mods` collapse into "N more mods in Settings".
+
+The status file is `key=value` lines, written whole ([device/sdk/tg_status.h](../device/sdk/tg_status.h):
+`tg_status_store` renames a temporary file over it) and only when it changes, since `run/` is on
+flash. core.settings and core.display only read it:
+
+| Key | |
+|---|---|
+| `pid`, `start` | the writer; the file counts only while that process lives (`start`: field 22 of its `/proc/<pid>/stat`, against a reused pid). Without `pid` it counts until the session clears `run/` |
+| `tone` | `grey`, `green`, `amber`, `red` or `blue`: the dot, the card, the footer |
+| `value`, `detail` | the reading and the line under it (card; row as `value · detail`) |
+| `short` | the footer's word |
+| `tag`, `glyph`, `level` | the card's chip, a glyph instead of the declared one, the signal glyph's bars (0 to 4) |
+| `pill` | `<glyph> <tone> <count or -> [<level>]`, one line per declared pill, in order |
+| `device`, `viewer` | `<address>\t<name>`: a device on a network the mod runs, someone watching (`<name>` then says how, e.g. `50 fps`); rows of the same address merge |
+
+The log files are plain lines (`<number> <text>` drops the number) or tinkerglass.log's format;
+lines with "error", "fail", "cannot" or "refus" count as errors, "warn", "weak", "stale" or "retry"
+as warnings. [mods/template](../mods/template) declares a row and writes its status from the stock
+UI; mods/network, mods/screencast and mods/pcdisplay show the rest. The host tests in
+`device/core/settings/test` run the console with a fake mod that is on Home only by declaring it.
 
 ## Code inside dji_glasses
 

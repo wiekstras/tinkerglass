@@ -10,3 +10,8 @@ cp -r mods/template mods/my_mod        # then set "id" in mod.json and TG_MOD("m
 ```
 
 Rules for code that runs inside `dji_glasses` are in [docs/mods.md](../../docs/mods.md).
+
+Its `home` in mod.json gives it a row on the goggles' Home (glyph, the reading while it is not
+loaded); `template.c` writes `run/template/status` with `tg_status_store` once it runs, so the row
+shows it live. [docs/mods.md, Home](../../docs/mods.md#home) has the rest: cards, pills, footer,
+logs, and Left/Right cycling a setting.

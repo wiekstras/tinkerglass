@@ -58,6 +58,7 @@
 #include "net_ask.h"
 #include "status.h"
 #include "tg_contract.h"
+#include "tg_status.h"
 #include "tls.h"
 
 #define FIRST_CLIENT_S TG_LIMIT_SCREENCAST_FIRST_CLIENT_S      /* a PC says HELO within this, else the interface goes back */
@@ -962,6 +963,25 @@ static int serve_usb(void) {
 
 static pid_t g_kid[MAX_KIDS];
 static int g_kid_busy[MAX_KIDS];       /* not serving a PC: refused, or a browser (it holds stream.lock instead) */
+static char g_kid_addr[MAX_KIDS][INET_ADDRSTRLEN];
+
+/* Home, the LIVE footer and the pill (mod.json home, tg_status.h); lan: serving the network, not USB */
+static void cast_status(int lan, int viewers, int fps, unsigned kbit) {
+    char text[TG_HOME_STATUS_MAX], value[32], detail[64] = "";
+    if (!lan) snprintf(value, sizeof value, "On");
+    else if (viewers > 0) snprintf(value, sizeof value, "%d watching", viewers);
+    else snprintf(value, sizeof value, "On, no viewers");
+    if (fps > 0) snprintf(detail, sizeof detail, "%s%d fps  ·  %.1f Mbit/s", viewers > 0 ? "" : "waiting  ·  ", fps, kbit / 1000.0);
+    else if (lan && !viewers) snprintf(detail, sizeof detail, "Waiting for a viewer");
+    const char *tone = viewers > 0 ? "green" : "blue";
+    int n = snprintf(text, sizeof text, "pid=%d\ntone=%s\nvalue=%s\ndetail=%s\nshort=%s\ntag=%s\nglyph=cast\nlevel=%d\npill=cast %s %d\n",
+                     (int)getpid(), tone, value, detail, viewers > 0 ? value : "On", lan ? "LAN" : "USB", viewers > 0, tone,
+                     viewers);
+    for (int i = 0; lan && i < MAX_KIDS && n > 0 && (size_t)n < sizeof text; i++)
+        if (g_kid[i] && *g_kid_addr[i] && (!g_kid_cast || atomic_load(&g_kid_cast[i])))
+            n += snprintf(text + n, sizeof text - (size_t)n, "viewer=%s\t%d fps\n", g_kid_addr[i], fps);
+    if (n > 0 && (size_t)n < sizeof text) tg_status_store(tmp_path(TG_HOME_STATUS), text);
+}
 
 static void on_child(int sig) { (void)sig; }
 
@@ -1062,6 +1082,11 @@ static void spawn_client(int fd, const int *lis, int web, const sigset_t *unbloc
         close_stream();
         _exit(0);
     }
+    struct sockaddr_in peer;
+    socklen_t pl = sizeof peer;
+    g_kid_addr[slot][0] = 0;
+    if (getpeername(fd, (struct sockaddr *)&peer, &pl) == 0 && peer.sin_family == AF_INET)
+        inet_ntop(AF_INET, &peer.sin_addr, g_kid_addr[slot], sizeof g_kid_addr[slot]);
     close(fd);
     g_kid[slot] = pid;
     g_kid_busy[slot] = busy || web;
@@ -1298,6 +1323,7 @@ static int serve_net(void) {
                 fprintf(vf, "%d %d %u\n", nv, fps, kbit);
                 if (fclose(vf) == 0) rename(tmp_path("viewers.tmp"), tmp_path("viewers"));
             }
+            cast_status(1, nv, fps, kbit);
         }
         uint64_t seen = atomic_load(&g_sh->activity_us);
         if (seen > active) active = seen;
@@ -1426,6 +1452,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     pid_write(g_pidfile, sizeof g_pidfile, "bridge.pid");
+    cast_status(0, 0, 0, 0);
     const char *log = tmp_path(TG_FILE_BRIDGE_LOG);   /* the PC reads it for a refusal's reason (web/cast.ts) */
     char prevlog[300];
     snprintf(prevlog, sizeof prevlog, "%s.1", log);
@@ -1447,6 +1474,7 @@ int main(int argc, char **argv) {
     } else {
         rc = serve_usb();
     }
+    unlink(tmp_path(TG_HOME_STATUS));
     pid_remove(g_pidfile);
     if (g_log) fclose(g_log);
     /* DJI's client library keeps binder threads that outlive disconnect and touch its statics:

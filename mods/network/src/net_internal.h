@@ -161,6 +161,8 @@ typedef struct {
 } wifi_signal_t;
 /* mode ap: the station at peer (an IPv4 address, through the ARP table), else the weakest; join: the access point */
 void wifi_signal(const char *mode, const char *ifname, const char *peer, wifi_signal_t *s);
+/* the interface's level in /proc/net/wireless, without asking a daemon: 1 with it in dbm */
+int wifi_rssi(const char *ifname, int *dbm);
 /* signal_poll's FREQUENCY, WIDTH ("80 MHz", "20 MHz (no HT)") and CENTER_FRQ1/2: 0 without a frequency */
 int poll_span(const char *text, int *mhz, int *lo, int *hi);
 

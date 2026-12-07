@@ -2,247 +2,57 @@
 #ifndef BADGE_H
 #define BADGE_H
 
-#include <stdio.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-typedef enum {
-    BADGE_NET_OFF = 0,
-    BADGE_NET_STARTING,
-    BADGE_NET_UP,
-    BADGE_NET_STOPPING,
-} badge_net;
+#include "tg_status.h"
 
 typedef enum { BADGE_SHOW_ALL = 0, BADGE_SHOW_ACTIVE, BADGE_SHOW_OFF } badge_show;
 
+enum { BADGE_SIGNAL, BADGE_ROUTER, BADGE_FAULT, BADGE_CAST, BADGE_PERSON, BADGE_DOT };
+
 typedef struct {
-    badge_net net;
-    int ap;
-    int failed;
-    char ifname[16];
-    long pid;
-    unsigned long long start;
-    int have_rssi;
-    int rssi_dbm;
-    int cast_on;
-    int viewers;
-    int clients;
+    int glyph, tone, count, level;     /* count -1: none; level: the signal glyph's bars */
+} badge_pill;
+
+typedef struct {
+    badge_pill p[TG_STATUS_BADGE_MAX];
+    int n;
 } badge_state;
 
-static inline const char *badge_value(const char *text, const char *key) {
-    size_t kl = strlen(key);
-    for (const char *p = text; p && *p;) {
-        while (*p == '\n' || *p == '\r') p++;
-        const char *e = strchr(p, '\n');
-        size_t len = e ? (size_t)(e - p) : strlen(p);
-        if (len > kl && !memcmp(p, key, kl) && p[kl] == '=') return p + kl + 1;
-        if (!e) break;
-        p = e + 1;
-    }
-    return NULL;
+static inline int badge_glyph_of(const char *name) {
+    static const char *const names[] = { "signal", "router", "fault", "cast", "person" };
+    for (int i = 0; i < 5; i++)
+        if (!strcmp(name, names[i])) return i;
+    return BADGE_DOT;
 }
 
-static inline int badge_get(const char *text, const char *key, char *out, int n) {
-    const char *v = badge_value(text, key);
-    int i = 0;
-    if (!v || n <= 0) return 0;
-    while (v[i] && v[i] != '\n' && v[i] != '\r' && i < n - 1) {
-        out[i] = v[i];
-        i++;
-    }
-    out[i] = 0;
-    return i > 0 || v[0] == '\n' || v[0] == '\r';
-}
-
-static inline int badge_get_num(const char *text, const char *key, long long *out) {
-    const char *v = badge_value(text, key);
-    char *end;
-    if (!v) return 0;
-    long long n = strtoll(v, &end, 10);
-    if (end == v) return 0;
-    *out = n;
-    return 1;
-}
-
-static inline void badge_parse_state(const char *text, badge_state *s) {
-    char b[32];
-    long long n;
-    s->net = BADGE_NET_OFF;
-    s->ap = 0;
-    s->pid = 0;
-    s->start = 0;
-    s->have_rssi = 0;
-    s->ifname[0] = 0;
-    if (!text || !badge_get(text, "state", b, sizeof b)) return;
-    badge_net net = !strcmp(b, "up") ? BADGE_NET_UP : !strcmp(b, "starting") ? BADGE_NET_STARTING
-                  : !strcmp(b, "stopping") ? BADGE_NET_STOPPING : BADGE_NET_OFF;
-    if (net == BADGE_NET_OFF || !badge_get(text, "mode", b, sizeof b)) return;
-    if (strcmp(b, "ap") && strcmp(b, "join")) return;
-    s->net = net;
-    s->ap = !strcmp(b, "ap");
-    badge_get(text, "interface", s->ifname, sizeof s->ifname);
-    if (badge_get_num(text, "pid", &n) && n > 1 && n < 0x7fffffff) s->pid = (long)n;
-    if (badge_get_num(text, "start", &n) && n > 0) s->start = (unsigned long long)n;
-}
-
-static inline unsigned long long badge_stat_start(const char *stat, const char *want, long want_pid) {
-    char comm[32];
-    const char *lp, *rp, *p;
-    char *end;
-    unsigned long long pid, start = 0;
-    int field;
-    if (!stat) return 0;
-    lp = strchr(stat, '(');
-    rp = strrchr(stat, ')');
-    if (!lp || !rp || rp < lp) return 0;
-    size_t n = (size_t)(rp - lp - 1);
-    if (n >= sizeof comm) return 0;
-    memcpy(comm, lp + 1, n);
-    comm[n] = 0;
-    if (strcmp(comm, want)) return 0;
-    pid = strtoull(stat, &end, 10);
-    if (end == stat || (long)pid != want_pid) return 0;
-    p = rp + 1;
-    while (*p == ' ') p++;
-    if (!*p || *p == 'Z') return 0;
-    p++;
-    for (field = 4; field <= 22 && *p; field++) {
-        unsigned long long v;
-        while (*p == ' ') p++;
-        if (!*p) break;
-        v = strtoull(p, &end, 10);
-        if (end == p) {
-            p++;
-            continue;
-        }
-        if (field == 22) start = v;
-        p = end;
-    }
-    return start;
-}
-
-static inline int badge_holder_alive(const badge_state *s, const char *stat) {
-    return s->start && badge_stat_start(stat, "network", s->pid) == s->start;
-}
-
-static inline void badge_resolve_bridge(badge_state *s, const char *stat, long pid) {
-    if (s->cast_on && !badge_stat_start(stat, "screencast_brid", pid)) {
-        s->cast_on = 0;
-        s->viewers = 0;
+/* one mod's pills, in Home order: what its live status writes, else its declared glyphs in grey.
+ * st is NULL while the mod writes no live status. */
+static inline void badge_add(badge_state *s, const char decl[][16], int ndecl, const tg_status *st) {
+    for (int i = 0; i < ndecl && s->n < TG_STATUS_BADGE_MAX; i++) {
+        badge_pill *p = &s->p[s->n++];
+        const tg_status_pill *live = st && i < st->npill ? &st->pill[i] : NULL;
+        p->glyph = badge_glyph_of(live && *live->glyph ? live->glyph : decl[i]);
+        p->tone = live ? live->tone : TG_TONE_GREY;
+        p->count = live ? live->count : -1;
+        p->level = live ? live->level : 0;
     }
 }
 
-static inline void badge_resolve_holder(badge_state *s, const char *stat) {
-    if (s->net != BADGE_NET_OFF && !badge_holder_alive(s, stat)) {
-        s->net = BADGE_NET_OFF;
-        s->have_rssi = 0;
-    }
+static inline int badge_same(const badge_state *a, const badge_state *b) {
+    return a->n == b->n && !memcmp(a->p, b->p, sizeof a->p[0] * (size_t)a->n);
 }
 
-static inline void badge_parse_viewers(const char *text, badge_state *s) {
-    char *end;
-    long n;
-    s->cast_on = 0;
-    s->viewers = 0;
-    if (!text) return;
-    while (*text == ' ' || *text == '\t' || *text == '\n' || *text == '\r') text++;
-    if (!*text) return;
-    n = strtol(text, &end, 10);
-    if (end == text || n < 0) return;
-    if (n > 999) n = 999;
-    s->cast_on = 1;
-    s->viewers = (int)n;
+static inline int badge_slot_on(badge_show show, const badge_pill *p) {
+    return show == BADGE_SHOW_ALL || (show == BADGE_SHOW_ACTIVE && p->tone != TG_TONE_GREY);
 }
 
-static inline int badge_parse_wireless(const char *text, const char *ifname, badge_state *s) {
-    size_t il;
-    if (!text || !ifname || !*ifname) return 0;
-    il = strlen(ifname);
-    for (const char *p = text; p && *p;) {
-        const char *e = strchr(p, '\n');
-        const char *f;
-        char *end;
-        while (*p == ' ') p++;
-        if (!strncmp(p, ifname, il) && p[il] == ':') {
-            f = p + il + 1;
-            strtol(f, &end, 16);
-            if (end == f) return 0;
-            strtod(end, &end);
-            while (*end == ' ') end++;
-            double level = strtod(end, &end);
-            int v = (int)level;
-            if (*end != '.' && v >= 1 && v <= 255) v -= 256;
-            if (v < -127 || v > 0) return 0;
-            s->rssi_dbm = v;
-            s->have_rssi = 1;
-            return 1;
-        }
-        if (!e) break;
-        p = e + 1;
-    }
-    return 0;
-}
-
-static inline int badge_parse_arp(const char *text, const char *ifname) {
-    int n = 0;
-    if (!text || !ifname || !*ifname) return 0;
-    for (const char *p = text; p && *p;) {
-        const char *e = strchr(p, '\n');
-        char ip[48], type[16], flags[16], mac[32], mask[16], dev[32];
-        char line[160];
-        size_t len = e ? (size_t)(e - p) : strlen(p);
-        if (len < sizeof line) {
-            memcpy(line, p, len);
-            line[len] = 0;
-            if (sscanf(line, "%47s %15s %15s %31s %15s %31s", ip, type, flags, mac, mask, dev) == 6 &&
-                !strcmp(dev, ifname) && (strtoul(flags, NULL, 16) & 2))
-                n++;
-        }
-        if (!e) break;
-        p = e + 1;
-    }
-    return n > 999 ? 999 : n;
-}
-
-enum { BADGE_GREY, BADGE_GREEN, BADGE_AMBER, BADGE_RED, BADGE_BLUE };
-enum { BADGE_NET, BADGE_CAST, BADGE_DEV, BADGE_SLOTS };
-
-static inline int badge_tone(int slot, const badge_state *s, int weak_dbm) {
-    if (slot == BADGE_NET) {
-        if (s->net == BADGE_NET_UP) return !s->ap && s->have_rssi && s->rssi_dbm < weak_dbm ? BADGE_AMBER : BADGE_GREEN;
-        if (s->net != BADGE_NET_OFF) return BADGE_AMBER;
-        return s->failed ? BADGE_RED : BADGE_GREY;
-    }
-    if (slot == BADGE_CAST) return !s->cast_on ? BADGE_GREY : s->viewers > 0 ? BADGE_GREEN : BADGE_BLUE;
-    return s->net == BADGE_NET_UP && s->ap && s->clients > 0 ? BADGE_GREEN : BADGE_GREY;
-}
-
-static inline int badge_count(int slot, const badge_state *s) {
-    if (slot == BADGE_CAST) return s->cast_on ? s->viewers : -1;
-    if (slot == BADGE_DEV) return s->net == BADGE_NET_UP && s->ap ? s->clients : -1;
-    return -1;
-}
-
-/* the bars the joined link's glyph shows, 1..4; 0 when it has no reading */
-static inline int badge_strength(const badge_state *s) {
-    if (!s->have_rssi) return 0;
-    return s->rssi_dbm >= -55 ? 4 : s->rssi_dbm >= -65 ? 3 : s->rssi_dbm >= -75 ? 2 : 1;
-}
-
-static inline int badge_same(const badge_state *a, const badge_state *b, int weak_dbm) {
-    for (int i = 0; i < BADGE_SLOTS; i++)
-        if (badge_tone(i, a, weak_dbm) != badge_tone(i, b, weak_dbm) || badge_count(i, a) != badge_count(i, b)) return 0;
-    return a->ap == b->ap && badge_strength(a) == badge_strength(b);
-}
-
-static inline int badge_slot_on(badge_show show, int slot, const badge_state *s, int weak_dbm) {
-    return show == BADGE_SHOW_ALL || (show == BADGE_SHOW_ACTIVE && badge_tone(slot, s, weak_dbm) != BADGE_GREY);
-}
-
-static inline int badge_shown(badge_show show, const badge_state *s, int weak_dbm, int lease, int ui_busy) {
+static inline int badge_shown(badge_show show, const badge_state *s, int lease, int ui_busy) {
     int any = 0;
-    for (int i = 0; i < BADGE_SLOTS; i++) any |= badge_slot_on(show, i, s, weak_dbm);
+    for (int i = 0; i < s->n; i++) any |= badge_slot_on(show, &s->p[i]);
     return any && !lease && !ui_busy;
 }
 
@@ -296,7 +106,7 @@ static inline unsigned badge_round_cov(int px, int py, int x0, int y0, int x1, i
     return (unsigned)in * 255 / 16;
 }
 
-static inline void badge_pill(uint32_t *o, int w, int h, int x0, int y0, int x1, int y1, int r, uint32_t c) {
+static inline void badge_pill_fill(uint32_t *o, int w, int h, int x0, int y0, int x1, int y1, int r, uint32_t c) {
     for (int y = y0; y < y1; y++)
         for (int x = x0; x < x1; x++) {
             int corner = (x < x0 + r || x >= x1 - r) && (y < y0 + r || y >= y1 - r);
@@ -342,20 +152,23 @@ static inline int badge_ndigits(int v) {
     return v >= 100 ? 3 : v >= 10 ? 2 : 1;
 }
 
-static inline int badge_slot_w(int slot, const badge_state *s) {
-    int n = badge_count(slot, s);
-    return BADGE_PAD * 2 + BADGE_GLYPH + (n >= 0 ? 2 + badge_ndigits(n) * BADGE_DIGIT : 0);
+static inline int badge_slot_w(const badge_pill *p) {
+    return BADGE_PAD * 2 + BADGE_GLYPH + (p->count >= 0 ? 2 + badge_ndigits(p->count) * BADGE_DIGIT : 0);
 }
 
-static inline void badge_slots(badge_show show, const badge_state *s, int weak_dbm, int w, int x[BADGE_SLOTS]) {
-    int total = 0;
-    for (int i = 0; i < BADGE_SLOTS; i++)
-        if (badge_slot_on(show, i, s, weak_dbm)) total += (total ? BADGE_GAP : 0) + badge_slot_w(i, s);
-    int at = w - total;
-    for (int i = 0; i < BADGE_SLOTS; i++) {
-        int on = badge_slot_on(show, i, s, weak_dbm);
-        x[i] = on ? at : -1;
-        if (on) at += badge_slot_w(i, s) + BADGE_GAP;
+/* right-aligned in order; the leftmost that no longer fit in w get -1 */
+static inline void badge_slots(badge_show show, const badge_state *s, int w, int x[TG_STATUS_BADGE_MAX]) {
+    int at = w;
+    for (int i = s->n - 1; i >= 0; i--) {
+        x[i] = -1;
+        if (!badge_slot_on(show, &s->p[i])) continue;
+        int left = at - badge_slot_w(&s->p[i]);
+        if (left < 0) {
+            for (int j = i - 1; j >= 0; j--) x[j] = -1;
+            break;
+        }
+        x[i] = left;
+        at = left - BADGE_GAP;
     }
 }
 
@@ -369,50 +182,55 @@ static inline void badge_bars(uint32_t *o, int w, int h, int gx, int gy, int str
     }
 }
 
-static inline void badge_person(uint32_t *o, int w, int h, int gx, int gy, uint32_t ink) {
-    badge_pill(o, w, h, gx + 7, gy + 2, gx + 23, gy + 17, 7, ink);
-    badge_pill(o, w, h, gx + 2, gy + 18, gx + 28, gy + 28, 5, ink);
+static inline void badge_draw_glyph(uint32_t *o, int w, int h, int gx, int gy, const badge_pill *p, uint32_t ink) {
+    switch (p->glyph) {
+    case BADGE_FAULT:
+        badge_rect(o, w, h, gx + 14, gy + 2, gx + 22, gy + 19, ink);
+        badge_rect(o, w, h, gx + 14, gy + 23, gx + 22, gy + 28, ink);
+        break;
+    case BADGE_ROUTER: {
+        int cx = gx + 18, cy = gy + 9;
+        badge_rect(o, w, h, cx - 3, cy - 3, cx + 3, cy + 3, ink);
+        badge_arc(o, w, h, cx, cy, 10, 3, 1, ink);
+        badge_arc(o, w, h, cx, cy, 16, 3, 1, ink);
+        badge_rect(o, w, h, cx - 2, cy, cx + 2, gy + 28, ink);
+        badge_rect(o, w, h, cx - 7, gy + 25, cx + 7, gy + 28, ink);
+        break;
+    }
+    case BADGE_SIGNAL:
+        badge_bars(o, w, h, gx, gy, p->level ? p->level : 1, ink);
+        break;
+    case BADGE_CAST:
+        badge_frame(o, w, h, gx + 2, gy, gx + 34, gy + 21, 3, ink);
+        badge_rect(o, w, h, gx + 15, gy + 21, gx + 21, gy + 25, ink);
+        badge_rect(o, w, h, gx + 9, gy + 25, gx + 27, gy + 28, ink);
+        if (p->tone != TG_TONE_GREY) badge_rect(o, w, h, gx + 25, gy + 4, gx + 31, gy + 10, ink);
+        break;
+    case BADGE_PERSON:
+        badge_pill_fill(o, w, h, gx + 7, gy + 2, gx + 23, gy + 17, 7, ink);
+        badge_pill_fill(o, w, h, gx + 2, gy + 18, gx + 28, gy + 28, 5, ink);
+        break;
+    default:
+        badge_pill_fill(o, w, h, gx + 8, gy + 4, gx + 28, gy + 24, 10, ink);
+    }
 }
 
-static inline void badge_bang(uint32_t *o, int w, int h, int gx, int gy, uint32_t ink) {
-    badge_rect(o, w, h, gx + 14, gy + 2, gx + 22, gy + 19, ink);
-    badge_rect(o, w, h, gx + 14, gy + 23, gx + 22, gy + 28, ink);
-}
-
-static inline void badge_render(uint32_t *out, int w, int h, badge_show show, const badge_state *s, int weak_dbm) {
-    int x[BADGE_SLOTS];
+static inline void badge_render(uint32_t *out, int w, int h, badge_show show, const badge_state *s) {
+    int x[TG_STATUS_BADGE_MAX];
     memset(out, 0, (size_t)w * (size_t)h * 4);
-    badge_slots(show, s, weak_dbm, w, x);
-    for (int i = 0; i < BADGE_SLOTS; i++) {
+    badge_slots(show, s, w, x);
+    for (int i = 0; i < s->n; i++) {
         if (x[i] < 0) continue;
-        int tone = badge_tone(i, s, weak_dbm), sw = badge_slot_w(i, s);
-        uint32_t ink = tone == BADGE_GREY ? BADGE_MUTED : BADGE_INK;
-        badge_pill(out, w, h, x[i], 0, x[i] + sw, h, 10, badge_fill[tone]);
-        if (tone == BADGE_GREY) badge_pill_edge(out, w, h, x[i], 0, x[i] + sw, h, 10, 2, BADGE_EDGE);
+        const badge_pill *p = &s->p[i];
+        int sw = badge_slot_w(p);
+        uint32_t ink = p->tone == TG_TONE_GREY ? BADGE_MUTED : BADGE_INK;
+        badge_pill_fill(out, w, h, x[i], 0, x[i] + sw, h, 10, badge_fill[p->tone]);
+        if (p->tone == TG_TONE_GREY) badge_pill_edge(out, w, h, x[i], 0, x[i] + sw, h, 10, 2, BADGE_EDGE);
         int gx = x[i] + BADGE_PAD, gy = (h - 28) / 2;
-        if (i == BADGE_NET && s->failed) {
-            badge_bang(out, w, h, gx, gy, ink);
-        } else if (i == BADGE_NET && s->ap) {
-            int cx = gx + 18, cy = gy + 9;
-            badge_rect(out, w, h, cx - 3, cy - 3, cx + 3, cy + 3, ink);
-            badge_arc(out, w, h, cx, cy, 10, 3, 1, ink);
-            badge_arc(out, w, h, cx, cy, 16, 3, 1, ink);
-            badge_rect(out, w, h, cx - 2, cy, cx + 2, gy + 28, ink);
-            badge_rect(out, w, h, cx - 7, gy + 25, cx + 7, gy + 28, ink);
-        } else if (i == BADGE_NET) {
-            badge_bars(out, w, h, gx, gy, !s->have_rssi ? 1 : badge_strength(s), ink);
-        } else if (i == BADGE_CAST) {
-            badge_frame(out, w, h, gx + 2, gy, gx + 34, gy + 21, 3, ink);
-            badge_rect(out, w, h, gx + 15, gy + 21, gx + 21, gy + 25, ink);
-            badge_rect(out, w, h, gx + 9, gy + 25, gx + 27, gy + 28, ink);
-            if (s->cast_on) badge_rect(out, w, h, gx + 25, gy + 4, gx + 31, gy + 10, ink);
-        } else {
-            badge_person(out, w, h, gx, gy, ink);
-        }
-        int n = badge_count(i, s);
-        if (n < 0) continue;
-        int nd = badge_ndigits(n), dx = gx + BADGE_GLYPH + 2;
-        for (int k = 0, d = n; k < nd; k++, d /= 10)
+        badge_draw_glyph(out, w, h, gx, gy, p, ink);
+        if (p->count < 0) continue;
+        int nd = badge_ndigits(p->count), dx = gx + BADGE_GLYPH + 2;
+        for (int k = 0, d = p->count; k < nd; k++, d /= 10)
             badge_digit(out, w, h, dx + (nd - 1 - k) * BADGE_DIGIT, (h - 20) / 2, d % 10, 4, ink);
     }
 }

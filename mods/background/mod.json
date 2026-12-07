@@ -57,6 +57,7 @@
       "help": "Any picture; it is scaled to 1920×1080 in the browser. Uploading chooses My picture as the background."
     }
   },
+  "home": { "glyph": "picture" },
   "web": {
     "panel": "web/Panel.svelte"
   }

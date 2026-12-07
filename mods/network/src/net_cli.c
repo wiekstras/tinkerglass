@@ -16,6 +16,7 @@
 
 #include "net_internal.h"
 #include "tg_contract.h"
+#include "tg_status.h"
 
 enum { EXIT_FAIL = 1, EXIT_USAGE = 2, EXIT_OFF = 3 };
 enum { ST_NONE, ST_STARTING, ST_UP, ST_STOPPING };
@@ -36,6 +37,8 @@ typedef struct {
 static volatile sig_atomic_t g_stop;
 static FILE *g_log;
 static char g_said[512];
+
+static void status_publish(void);
 
 static void on_term(int sig) { (void)sig; g_stop = 1; }
 
@@ -60,12 +63,14 @@ static void failure_store(int failed) {
     sys_run_path(p, sizeof p, NET_FAILURE_FILE);
     if (!failed || !*g_said) {
         unlink(p);
-        return;
+    } else {
+        FILE *f = fopen(p, "we");
+        if (f) {
+            fprintf(f, "%s\n", g_said);
+            fclose(f);
+        }
     }
-    FILE *f = fopen(p, "we");
-    if (!f) return;
-    fprintf(f, "%s\n", g_said);
-    fclose(f);
+    status_publish();
 }
 
 static void log_open(void) {
@@ -144,6 +149,7 @@ static int state_store(const state_t *s, int exclusive) {
     int rc = exclusive ? link(tmp, p) : rename(tmp, p);
     int e = errno;
     if (rc < 0 || exclusive) unlink(tmp);
+    if (rc == 0) status_publish();
     errno = e;
     return rc;
 }
@@ -173,6 +179,7 @@ static void state_remove(void) {
     char p[NET_PATH_MAX];
     state_path(p, sizeof p);
     unlink(p);
+    status_publish();
 }
 
 static void install_handlers(void) {
@@ -254,6 +261,7 @@ static void hold(const state_t *me, const net_link_t *link, const net_cfg_t *cfg
             failure_store(1);
             break;
         }
+        status_publish();
     }
     if (holder_release(me)) {
         link->down();
@@ -574,6 +582,76 @@ static int hotspot_clients(char out[][64], int max) {
     return n;
 }
 
+/* the hotspot's devices as status lines: complete ARP rows on its interface, named from dnsmasq's leases */
+static int ap_devices(const char *ifname, char *out, size_t n) {
+    char p[NET_PATH_MAX], arp[4096], leases[NET_CLIENTS_MAX][64];
+    int nl = hotspot_clients(leases, NET_CLIENTS_MAX), count = 0;
+    size_t at = 0;
+    out[0] = 0;
+    sys_path(p, sizeof p, "%s", TG_WIFI_PROC_ARP);
+    if (sys_read(p, arp, sizeof arp) <= 0) return 0;
+    for (char *s = NULL, *l = strtok_r(arp, "\n", &s); l; l = strtok_r(NULL, "\n", &s)) {
+        char ip[48], type[16], flags[16], mac[32], mask[16], dev[32];
+        if (sscanf(l, "%47s %15s %15s %31s %15s %31s", ip, type, flags, mac, mask, dev) != 6 || strcmp(dev, ifname) ||
+            !(strtoul(flags, NULL, 16) & 2))
+            continue;
+        const char *name = "";
+        for (int i = 0; i < nl; i++) {
+            size_t il = strlen(ip);
+            if (!strncmp(leases[i], ip, il) && leases[i][il] == ' ') name = leases[i] + il + 1;
+        }
+        count++;
+        if (at < n) at += (size_t)snprintf(out + at, n - at, "device=%s\t%s\n", ip, name);
+    }
+    return count;
+}
+
+/* the status file Home, its LIVE footer and the pills read (mod.json home, docs/mods.md): written by whoever
+ * changes the state, and by the holder each poll for the signal and the hotspot's devices; only when it changed */
+static void status_publish(void) {
+    static char last[TG_HOME_STATUS_MAX];
+    char text[TG_HOME_STATUS_MAX], fail[256], devices[1024] = "", p[NET_PATH_MAX];
+    size_t n = 0;
+    state_t s;
+    net_cfg_t cfg;
+    net_config(&cfg);
+    int k = state_live(&s);
+    int ap = k != ST_NONE ? !strcmp(s.mode, "ap") : cfg.mode == NET_AP;
+    const char *net = ap ? "router" : "signal";
+#define PUT(...) (n += (size_t)snprintf(text + n, n < sizeof text ? sizeof text - n : 0, __VA_ARGS__))
+    if (k != ST_NONE) PUT("pid=%ld\nstart=%llu\n", s.pid, s.start);
+    if (k == ST_UP && ap) {
+        int nd = ap_devices(s.ifname, devices, sizeof devices);
+        PUT("tone=green\nvalue=%s\ndetail=%s  ·  %d device%s\nshort=Hotspot\ntag=AP\nglyph=router\n"
+            "pill=router green -\npill=person %s %d\n%s",
+            s.ssid, *s.address ? s.address : "no address yet", nd, nd == 1 ? "" : "s", nd ? "green" : "grey", nd, devices);
+    } else if (k == ST_UP) {
+        int dbm = 0, have = wifi_rssi(s.ifname, &dbm);
+        int bars = !have ? 1 : dbm >= -55 ? 4 : dbm >= -65 ? 3 : dbm >= -75 ? 2 : 1;
+        const char *tone = have && dbm < TG_NETWORK_WEAK_DBM ? "amber" : "green";
+        char sig[24] = "";
+        if (have) snprintf(sig, sizeof sig, "  ·  %d dBm", (dbm - 2) / 5 * 5);
+        PUT("tone=%s\nvalue=Joined %s\ndetail=%s%s\nshort=Joined\ntag=JOIN\nglyph=signal\nlevel=%d\n"
+            "pill=signal %s - %d\npill=person grey -\n",
+            tone, s.ssid, *s.address ? s.address : "no address yet", sig, bars, tone, bars);
+    } else if (k != ST_NONE) {
+        int starting = k == ST_STARTING;
+        PUT("tone=amber\nvalue=%s\nshort=%s\nglyph=%s\nlevel=1\npill=%s amber - 1\npill=person grey -\n",
+            starting ? (ap ? "Starting hotspot…" : "Connecting…") : "Turning off…", starting ? "Starting" : "Stopping",
+            net, net);
+    } else if (last_failure(fail, sizeof fail), cfg.mode != NET_OFF && *fail) {
+        PUT("tone=red\nvalue=Failed\ndetail=%s\nshort=Failed\ntag=FAILED\nglyph=fault\npill=fault red -\npill=person grey -\n",
+            fail);
+    } else {
+        PUT("tone=grey\nvalue=Off\ndetail=Mode is %s\nshort=Off\nglyph=%s\nlevel=1\npill=%s grey - 1\npill=person grey -\n",
+            cfg.mode == NET_AP ? "hotspot" : cfg.mode == NET_JOIN ? "join" : "off", net, net);
+    }
+#undef PUT
+    if (n >= sizeof text || !strcmp(text, last)) return;
+    sys_run_path(p, sizeof p, TG_HOME_STATUS);
+    if (tg_status_store(p, text) == 0) memcpy(last, text, n + 1);
+}
+
 void net_summary(net_summary_t *o) {
     state_t s;
     memset(o, 0, sizeof *o);
@@ -599,6 +677,8 @@ void net_summary(net_summary_t *o) {
     if (k != ST_UP) last_failure(o->last_error, sizeof o->last_error);
     if (k == ST_UP && !strcmp(s.mode, "ap")) o->nclients = hotspot_clients(o->clients, NET_CLIENTS_MAX);
     o->screencast = proc_find("screencast_brid") > 0;
+    /* the page reads this every refresh: a mode changed from the PC while the link is down shows on Home too */
+    status_publish();
 }
 
 static int cmd_status(int json) {
@@ -679,6 +759,19 @@ static int cmd_toggle(void) {
     return state_live(&s) != ST_NONE ? cmd_down(NULL) : cmd_up(NULL);
 }
 
+/* after the mode changed (the Home row's Left/Right): a link that is up follows the change by itself (its holder),
+ * a link that is down comes up in the new mode; mode off leaves it down */
+static int cmd_apply(void) {
+    state_t s;
+    net_cfg_t cfg;
+    net_config(&cfg);
+    if (state_live(&s) != ST_NONE || cfg.mode == NET_OFF) {
+        status_publish();
+        return 0;
+    }
+    return cmd_up(NULL);
+}
+
 int net_cli(int argc, char **argv) {
     const char *cmd = argc > 1 ? argv[1] : "";
     if (!strcmp(cmd, "up") && argc == 2) return cmd_up(NULL);
@@ -687,6 +780,7 @@ int net_cli(int argc, char **argv) {
     state_t want;
     if (!strcmp(cmd, "down") && argc == 3 && parse_holder(argv[2], &want) == 0) return cmd_down(&want);
     if (!strcmp(cmd, "toggle") && argc == 2) return cmd_toggle();
+    if (!strcmp(cmd, "apply") && argc == 2) return cmd_apply();
     if (!strcmp(cmd, "status") && argc == 2) return cmd_status(0);
     if (!strcmp(cmd, "status") && argc == 3 && !strcmp(argv[2], "--json")) return cmd_status(1);
     if (!strcmp(cmd, "signal")) {
@@ -699,6 +793,6 @@ int net_cli(int argc, char **argv) {
         }
         if (ok) return cmd_signal(peer);
     }
-    fprintf(stderr, "usage: network up [ap|join] | down [--holder=PID:START] | status [--json] | signal [--json] [--peer <ip>] | toggle\n");
+    fprintf(stderr, "usage: network up [ap|join] | down [--holder=PID:START] | status [--json] | signal [--json] [--peer <ip>] | toggle | apply\n");
     return EXIT_USAGE;
 }

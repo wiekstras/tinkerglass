@@ -98,8 +98,6 @@ typedef struct {
     uint32_t dot;
     int danger;
     const char *tag;      /* a small chip beside the label ("live", "1 watching") or NULL */
-    const char *was;      /* the value before the edit, shown while editing */
-    int editing;          /* the row holds the in-place value editor */
     int sw;               /* LIVE: a switch, 0 off, 1 on; -1 none */
     int h;                /* LIVE, ROW, ALERT: an explicit row height, 0 for the kind's default */
     const char *keys;     /* this row's key hint instead of the kind's default */
@@ -142,6 +140,8 @@ enum tg_ui_icon {
     TG_ICON_DISPLAY,
     TG_ICON_PICTURE,
 };
+/* the icon of a glyph name a mod declares (contract home.glyphs), TG_ICON_NONE for another */
+int tg_ui_icon_named(const char *name);
 
 typedef struct {
     const char *label;
@@ -180,9 +180,7 @@ typedef struct {
 /* Draw a screen: a rail of categories and the live content of the focused one. Clears the
  * canvas and draws the card. */
 void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s);
-/* The selected row's box in the last tg_ui_pane, for hanging a dropdown under it. */
-int tg_ui_row_box(tg_ui *ui, int *x, int *y, int *w, int *h);
-/* A list under that row over the last screen; returns the chosen index, -1 on Back, -2 on exit. */
+/* A list under the selected row of the last tg_ui_pane; returns the chosen index, -1 on Back, -2 on exit. */
 int tg_ui_dropdown(tg_ui *ui, const char *title, const char *const *options, int n, int current);
 /* A modal over the last screen: 1 for `ok`, 0 for `alt` (or Back), -1 on exit. */
 int tg_ui_dialog(tg_ui *ui, const char *title, const char *text, const char *ok, const char *alt, int danger);

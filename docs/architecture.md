@@ -140,19 +140,17 @@ Result:
   background layer's opacity, set to 0 and back: never its visibility, which the UI reads back as
   state; hiding the layer moved the UI's key focus to it and could leave the UI blank), and
   screenshots on request (`run/display/screencap.req`).
-  It also draws the status icons (`badge.h`): a card left of DJI's bottom readouts, as tall as
-  their icons (`contract/device.json` `status_badge`), with three pills in a fixed order so the
-  state reads at a glance: the network (an antenna for a hotspot, a fan for a joined network, from
-  the configured mode while it is down; green up, amber connecting or stopping or a joined link
-  below `weak_dbm`, red when the last `network up` failed and the mode is not off, grey off),
-  Screen Cast (blue on, green while someone watches, with the viewer count from
-  `run/screencast/viewers` and only while the bridge in `bridge.pid` lives; grey off) and the
-  devices on the hotspot (green with the ARP count; grey otherwise). A grey pill is a muted
-  outline, a coloured one a solid fill with dark ink. The network mod's `status_icons` setting
-  picks all three (default), only the coloured ones, or none. The worker samples the files once
-  per `poll_ms`; only a change posts a new card to the UI thread, which replaces a disabled group
-  (never focused, takes no keys) in the UI's root and restacks an open popup above it. It is
-  hidden while an app holds the GUI lease or the UI is busy.
+  It also draws the status pills (`badge.h`): a card left of DJI's bottom readouts, as tall as
+  their icons (`contract/device.json` `status_badge`), with the pills the mods declare
+  (`home.pills` in mod.json, [mods.md](mods.md#home)) in Home order, so the state reads at a
+  glance. Each pill is a `pill=` line of the mod's status file while its writer lives, else the
+  declared glyph in grey; today the network (antenna or signal bars, green, amber, red), the
+  devices on its hotspot and Screen Cast (blue on, green with the viewer count). A grey pill is a
+  muted outline, a coloured one a solid fill with dark ink. core.display's own `status_icons`
+  setting picks all of them (default), only the coloured ones, or none. The worker reads the
+  status files once per `poll_ms`; only a change posts a new card to the UI thread, which replaces
+  a disabled group (never focused, takes no keys) in the UI's root and restacks an open popup
+  above it. It is hidden while an app holds the GUI lease or the UI is busy.
 
 ### Failure handling: fall back to stock, name the suspect
 

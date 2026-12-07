@@ -631,6 +631,43 @@ test("CLI: toggle starts, then stops", () => {
   assert.equal(fields(cli(e, "status").out).state, "down");
 });
 
+// the status file Home, its footer and the pills read (mod.json home, device/sdk/tg_status.h)
+const homeStatus = (e: Env) => fields(file(e, "status").replace(/^(pill|device)=.*\n/gm, ""));
+const lines = (e: Env, key: string) => file(e, "status").split("\n").filter((l) => l.startsWith(`${key}=`));
+
+test("status: up, the hotspot's devices, down, apply and a failure each say what Home shows", async () => {
+  const e = fakeRoot({ conf: "mode=ap\nap_ssid=Goggles 5\n" });
+  const s = fields(cli(e, "up").out);
+  assert.deepEqual(homeStatus(e), { pid: s.pid, start: s.start, tone: "green", value: "Goggles 5", detail: "192.168.4.1  ·  0 devices",
+    short: "Hotspot", tag: "AP", glyph: "router" });
+  assert.deepEqual(lines(e, "pill"), ["pill=router green -", "pill=person grey 0"]);
+  mkdirSync(join(e.root, "proc/net"), { recursive: true });
+  writeFileSync(join(e.root, "proc/net/arp"), [
+    "IP address       HW type     Flags       HW address            Mask     Device",
+    "192.168.4.60     0x1         0x2         aa:bb:cc:dd:ee:01     *        wlan0",
+    "192.168.4.61     0x1         0x0         00:00:00:00:00:00     *        wlan0",
+    "10.0.0.1         0x1         0x2         aa:bb:cc:dd:ee:03     *        eth0", ""].join("\n"));
+  writeFileSync(join(e.run, "dnsmasq.leases"), "1900000000 aa:bb:cc:dd:ee:01 192.168.4.60 pixel *\n");
+  for (let i = 0; i < 50 && !lines(e, "device").length; i++) await sleep(100);
+  assert.deepEqual(lines(e, "device"), ["device=192.168.4.60\tpixel"], "complete ARP rows on its interface, named by the lease");
+  assert.deepEqual(lines(e, "pill"), ["pill=router green -", "pill=person green 1"], "the holder republishes on its poll");
+  cli(e, "down");
+  assert.deepEqual(homeStatus(e), { tone: "grey", value: "Off", detail: "Mode is hotspot", short: "Off", glyph: "router", level: "1" });
+
+  writeFileSync(e.conf, "mode=off\n");
+  assert.equal(cli(e, "apply").code, 0);
+  assert.equal(homeStatus(e).detail, "Mode is off", "mode off: apply leaves it down");
+  writeFileSync(e.conf, "mode=join\nssid=Home Net\npsk=hunter2hunter2\n");
+  assert.equal(cli(e, "apply").code, 0);
+  assert.deepEqual([homeStatus(e).value, homeStatus(e).tag, homeStatus(e).short], ["Joined Home Net", "JOIN", "Joined"]);
+  cli(e, "down");
+
+  const dji = fakeRoot({ conf: "mode=join\nssid=Home Net\n", procs: { 777: "wpa_supplicant" } });
+  assert.equal(cli(dji, "up").code, 1);
+  assert.deepEqual([homeStatus(dji).tone, homeStatus(dji).value, homeStatus(dji).glyph], ["red", "Failed", "fault"]);
+  assert.match(homeStatus(dji).detail, /777/);
+});
+
 function signalOf(e: Env, ...args: string[]) {
   const r = cli(e, "signal", ...args);
   assert.equal(r.code, 0, r.err);

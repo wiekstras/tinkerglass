@@ -267,6 +267,7 @@
 #define TG_NETWORK_HOLD_POLL_MS 1000
 #define TG_NETWORK_STOP_WAIT_MS 6000
 #define TG_NETWORK_UP_MS 90000
+#define TG_NETWORK_WEAK_DBM -70
 #define TG_WIFI_INTERFACE_PREFIX "wlan"
 #define TG_WIFI_MODULE_NAME "sprdwl_ng"
 #define TG_WIFI_MODULE "/system/lib/modules/sprdwl_ng.ko"
@@ -306,15 +307,25 @@
 #define TG_WIFI_SSID_MAX 32
 #define TG_WIFI_PSK_MIN 8
 #define TG_WIFI_PSK_MAX 63
-#define TG_STATUS_BADGE_STATE "network/network.state"
-#define TG_STATUS_BADGE_FAILURE "network/failure"
-#define TG_STATUS_BADGE_VIEWERS "screencast/viewers"
-#define TG_STATUS_BADGE_BRIDGE_PID "screencast/bridge.pid"
+#define TG_HOME_GLYPHS_COUNT 10
+#define TG_HOME_GLYPHS { "signal", "router", "wifi", "cast", "display", "picture", "person", "devices", "fault", "settings" }
+#define TG_HOME_STATUS "status"
+#define TG_HOME_STATUS_MAX 2048
+#define TG_HOME_ORDER 500
+#define TG_HOME_CARDS 2
+#define TG_HOME_MODS 4
+#define TG_HOME_DEVICES 2
+#define TG_HOME_ERRORS 2
+#define TG_HOME_FOOTER 2
+#define TG_HOME_LOGS 2
+#define TG_HOME_SOURCES 5
+#define TG_HOME_PILLS 2
+#define TG_HOME_PEERS 8
 #define TG_STATUS_BADGE_X 990
 #define TG_STATUS_BADGE_Y 974
 #define TG_STATUS_BADGE_W 260
 #define TG_STATUS_BADGE_H 40
-#define TG_STATUS_BADGE_WEAK_DBM -70
+#define TG_STATUS_BADGE_MAX 4
 #define TG_STATUS_BADGE_POLL_MS 1000
 
 #endif /* TG_CONTRACT_H */

@@ -77,7 +77,7 @@ static int sig_bars(const net_summary_t *m) {
 static const char *status_label(const net_summary_t *m, int up, int ap) {
     if (!up) return NULL;
     if (ap) return "AP";
-    if (m->sig.have_rssi && m->sig.rssi < TG_STATUS_BADGE_WEAK_DBM) return "WEAK";
+    if (m->sig.have_rssi && m->sig.rssi < TG_NETWORK_WEAK_DBM) return "WEAK";
     return "JOIN";
 }
 
@@ -95,7 +95,7 @@ static void status_tile(frame_t *f, const net_summary_t *m) {
         } else if (m->sig.have_rssi) {
             detail = tf("%s  ·  %s GHz  ·  %d dBm", *m->address ? m->address : "no address yet",
                         *m->sig.band ? m->sig.band : "?", m->sig.rssi);
-            dot = m->sig.rssi < TG_STATUS_BADGE_WEAK_DBM ? TG_UI_DOT_AMBER : dot;
+            dot = m->sig.rssi < TG_NETWORK_WEAK_DBM ? TG_UI_DOT_AMBER : dot;
         } else {
             detail = tf("%s%s%s", *m->address ? m->address : "no address yet",
                         m->band != BAND_AUTO ? "  ·  " : "", m->band != BAND_AUTO ? band_text(m->band) : "");
@@ -151,8 +151,8 @@ static void build_radio(frame_t *f, const net_summary_t *m) {
                                      .detail = tf("%s%s", m->sig.link_mbps > 0 ? tf("%d Mbit/s", m->sig.link_mbps) : "",
                                                   m->sig.freq_mhz > 0 ? tf("  ·  channel %d", m->sig.channel) : ""),
                                      .kind = TG_ITEM_TILE, .icon = TG_ICON_SIGNAL, .level = sig_bars(m),
-                                     .dot = m->sig.rssi < TG_STATUS_BADGE_WEAK_DBM ? TG_UI_DOT_AMBER : TG_UI_DOT_GREEN,
-                                     .tag = m->sig.rssi < TG_STATUS_BADGE_WEAK_DBM ? "WEAK" : "GOOD" });
+                                     .dot = m->sig.rssi < TG_NETWORK_WEAK_DBM ? TG_UI_DOT_AMBER : TG_UI_DOT_GREEN,
+                                     .tag = m->sig.rssi < TG_NETWORK_WEAK_DBM ? "WEAK" : "GOOD" });
     } else {
         add(f, DO_NONE, (tg_ui_item){ .label = "Signal", .value = up ? "not measured" : "no link",
                                      .detail = up ? "Wi-Fi links report strength; the hotspot does not" : "Bring Wi-Fi up first",

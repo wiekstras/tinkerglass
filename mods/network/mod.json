@@ -25,7 +25,9 @@
   },
   "menu": [
     { "label": "Wi-Fi", "subtitle": "On/off, mode, signal, devices",
-      "run": "network", "args": ["page"], "priority": 260 }
+      "run": "network", "args": ["page"], "priority": 260 },
+    { "label": "Apply the Wi-Fi mode", "subtitle": "Brings the link up in the saved mode",
+      "run": "network", "args": ["apply"], "priority": 261, "kind": "hidden" }
   ],
   "config": {
     "mode": { "type": "enum", "label": "Mode", "default": "off", "options": ["off", "ap", "join"], "live": true, "help": "What Tinkerglass → Wi-Fi and Screen Cast bring up. off: nothing (Screen Cast uses USB). ap: the goggles host a Wi-Fi hotspot (192.168.4.1) that other devices join. join: the goggles join the Wi-Fi network below. Applies at once: a link that is up goes down and comes up in the new mode (off: it stays down)." },
@@ -36,8 +38,12 @@
     "channel": { "type": "int", "label": "Hotspot channel", "default": 6, "min": 1, "max": 13, "step": 1, "live": true, "help": "ap only, 2.4 GHz; used while Hotspot 5 GHz channel is off." },
     "channel_5g": { "type": "enum", "label": "Hotspot 5 GHz channel", "default": "off", "options": ["off", "36", "40", "44", "48"], "live": true, "help": "ap only. off: the hotspot is on 2.4 GHz (Hotspot channel). 36 to 48: on 5 GHz (5180 to 5240 MHz) instead; needs Hotspot country. With band 5low, the place to be while flying a DJI O3 (it sends video on 5.725 to 5.850 GHz and listens on 2.4 GHz)." },
     "band": { "type": "enum", "label": "Band", "default": "auto", "options": ["auto", "5low", "5", "24"], "live": true, "help": "Where the Wi-Fi may scan, join and host. auto: any channel. 5low: 5 GHz channels 36 to 48 only; use this while flying a DJI O3. 5: 5 GHz below 5.725 GHz (channels 36 to 64, 100 to 140). 24: 2.4 GHz only. A network outside the band is not joined: the link fails and names the channel it was seen on." },
-    "country": { "type": "string", "label": "Hotspot country", "default": "", "live": true, "help": "ap on 5 GHz only: the two-letter country code in capitals (US, DE, JP …) whose rules the hotspot follows; the driver starts no 5 GHz hotspot without one." },
-    "status_icons": { "type": "enum", "label": "Status icons", "default": "all", "options": ["all", "active", "off"], "live": true, "help": "The network, Screen Cast and hotspot-device icons on the goggles' screen, next to DJI's own readouts. all: the three always, coloured when on and muted grey when off. active: only those that are on. off: none." }
+    "country": { "type": "string", "label": "Hotspot country", "default": "", "live": true, "help": "ap on 5 GHz only: the two-letter country code in capitals (US, DE, JP …) whose rules the hotspot follows; the driver starts no 5 GHz hotspot without one." }
+  },
+  "home": {
+    "order": 10, "glyph": "signal", "idle": "Off", "card": true, "footer": "Wi-Fi", "pills": ["signal", "person"],
+    "cycle": { "key": "mode", "entry": 1 },
+    "logs": [{ "label": "Network", "file": "network.log" }]
   },
   "web": { "panel": "web/Panel.svelte" }
 }

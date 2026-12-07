@@ -537,7 +537,6 @@ void tg_ui_note(tg_ui *ui, const char *text) { ui->note = text; }
 #define TAB_GAP 10
 #define P_ROW 96
 #define P_ROW_GAP 10
-#define P_EDIT 168
 #define P_TILE 190
 #define P_TILE_GAP 16
 #define P_HERO 152
@@ -580,6 +579,18 @@ static void arc_dots(tg_ui *ui, int cx, int cy, int r, int a0, int a1, uint32_t 
 static void person_icon(tg_ui *ui, int x, int y, int s, uint32_t c) {
     tg_ui_outline(ui, x + s / 2 - 6, y, 12, 12, 6, 3, c);
     tg_ui_rect(ui, x + 1, y + 16, s - 2, s - 16, (s - 16) / 2, c);
+}
+
+int tg_ui_icon_named(const char *name) {
+    static const struct { const char *name; int icon; } named[] = {
+        { "signal", TG_ICON_SIGNAL }, { "router", TG_ICON_ROUTER }, { "wifi", TG_ICON_WIFI },
+        { "cast", TG_ICON_CAST }, { "display", TG_ICON_DISPLAY }, { "picture", TG_ICON_PICTURE },
+        { "person", TG_ICON_PERSON }, { "devices", TG_ICON_DEVICES }, { "fault", TG_ICON_FAULT },
+        { "settings", TG_ICON_SETTINGS },
+    };
+    for (size_t i = 0; name && i < sizeof named / sizeof named[0]; i++)
+        if (!strcmp(name, named[i].name)) return named[i].icon;
+    return TG_ICON_NONE;
 }
 
 static void tg_icon(tg_ui *ui, int kind, int x, int y, int s, int level, uint32_t c, uint32_t bg) {
@@ -799,29 +810,6 @@ static void draw_hero(tg_ui *ui, const tg_ui_item *it, pb r) {
     if (it->detail) text_fit(ui, TG_FONT_SMALL, r.x + 22, r.y + r.h - 42, it->detail, r.w - 44, C_MUTED);
 }
 
-static void edit_row(tg_ui *ui, const tg_ui_item *it, pb r) {
-    row_shell(ui, r, 1, 0);
-    tg_ui_text(ui, TG_FONT_SMALL, r.x + 26, r.y + 10, it->label, C_ACCENT);
-    int lw = text_fit(ui, TG_FONT_TITLE, r.x + 26, r.y + 44, it->value ? it->value : "", r.w - 260, C_TEXT);
-    if (it->was) {
-        char was[96];
-        snprintf(was, sizeof was, "was %s", it->was);
-        text_fit(ui, TG_FONT_SMALL, r.x + 26 + lw + 20, r.y + 58, was, 220, C_MUTED);
-    }
-    if (it->kind == TG_ITEM_SLIDER) {
-        int bw = r.w - 52, sbh = 14, bx = r.x + 26, by = r.y + 130;
-        int span = it->max > it->min ? it->max - it->min : 1;
-        int p = it->pos < it->min ? it->min : it->pos > it->max ? it->max : it->pos;
-        int fill = (int)((long)(p - it->min) * bw / span);
-        tg_ui_rect(ui, bx, by, bw, sbh, sbh / 2, C_OFF);
-        if (fill > 0) tg_ui_rect(ui, bx, by, fill, sbh, sbh / 2, C_ACCENT);
-        tg_ui_rect(ui, bx + fill - 15, by + sbh / 2 - 15, 30, 30, 15, C_ACCENT);
-    } else if (it->kind == TG_ITEM_CHOICE) {
-        tg_ui_text(ui, TG_FONT_TITLE, r.x + r.w - 180, r.y + 44, "‹", C_ACCENT);
-        tg_ui_text(ui, TG_FONT_TITLE, r.x + r.w - 110, r.y + 44, "›", C_ACCENT);
-    }
-}
-
 static int mini_toggle(tg_ui *ui, int x_end, int y, int on) {
     int w = 54, h = 30, x = x_end - w;
     if (on) {
@@ -956,7 +944,6 @@ static void pane_row(tg_ui *ui, const tg_ui_item *it, pb r, int focused) {
         text_fit(ui, TG_FONT_BODY, tx, r.y + (r.h - 48) / 2 + 1, it->label, r.x + r.w - 18 - tx, C_TEXT);
         return;
     }
-    if (it->editing) { edit_row(ui, it, r); return; }
     int rx = r.x + r.w - 24;
     row_shell(ui, r, focused, it->danger);
     int lx = r.x + 26, vw = 0;
@@ -1053,7 +1040,7 @@ static void draw_bar(tg_ui *ui, const tg_ui_item *it, pb r, int focused) {
     }
 }
 
-int tg_ui_row_box(tg_ui *ui, int *x, int *y, int *w, int *h) {
+static int row_box(tg_ui *ui, int *x, int *y, int *w, int *h) {
     if (!ui->row_box_ok) return -1;
     if (x) *x = ui->row_box[0];
     if (y) *y = ui->row_box[1];
@@ -1075,7 +1062,7 @@ static int item_h(const tg_ui_item *it) {
     case TG_ITEM_LOG: return 54;
     case TG_ITEM_SEGMENT: case TG_ITEM_FILTER: return P_STRIP;
     case TG_ITEM_TEXT: return it->detail ? 78 : 58;
-    default: return it->editing ? P_EDIT : P_ROW;
+    default: return P_ROW;
     }
 }
 
@@ -1191,8 +1178,32 @@ static void draw_strip(tg_ui *ui, const tg_ui_item *items, int n, pb r, int sel,
     }
 }
 
+#ifdef TG_HOST
+/* host tests read what each screen says from $TG_UI_TEXT: a block of tab-separated lines per frame */
+static void pane_text(const tg_ui_screen *s) {
+    const char *path = getenv("TG_UI_TEXT");
+    FILE *f = path ? fopen(path, "a") : NULL;
+    if (!f) return;
+#define TXT_OF(v) ((v) ? (v) : "")
+    fprintf(f, "screen\t%s\t%s\n", TXT_OF(s->head.title), TXT_OF(s->head.note));
+    for (int i = 0; i < s->nlive; i++)
+        fprintf(f, "live\t%s\t%s\t%08x\n", TXT_OF(s->live[i].label), TXT_OF(s->live[i].value), s->live[i].dot);
+    for (int i = 0; i < s->n; i++) {
+        const tg_ui_item *it = &s->items[i];
+        fprintf(f, "item\t%d\t%s\t%s\t%s\t%s\t%d\t%08x\t%d\t%d\t%s%s\n", it->kind, TXT_OF(it->label), TXT_OF(it->value),
+                TXT_OF(it->detail), TXT_OF(it->tag), it->sw, it->dot, it->icon, it->level, TXT_OF(it->keys),
+                i == s->sel ? "\t*" : "");
+    }
+#undef TXT_OF
+    fclose(f);
+}
+#endif
+
 void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s) {
     pb c = cbox(ui);
+#ifdef TG_HOST
+    pane_text(s);
+#endif
     memset(ui->px, 0, (size_t)TG_UI_W * TG_UI_H * 4);
     tg_ui_rect(ui, c.x, c.y, c.w, c.h, 40, C_CARD);
     tg_ui_outline(ui, c.x, c.y, c.w, c.h, 40, 2, C_CARD_EDGE);
@@ -1288,8 +1299,6 @@ void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s) {
     char line[400];
     if (s->focus == 0) {
         snprintf(line, sizeof line, "UP/DOWN  categories   ·   RIGHT  open   ·   Back  close");
-    } else if (sel >= 0 && sel < s->n && s->items[sel].editing) {
-        snprintf(line, sizeof line, "‹ ›  change   ·   OK  done   ·   Back  undo");
     } else {
         const char *k = sel >= 0 && sel < s->n ? pane_keys(&s->items[sel]) : NULL;
         if (k && s->hint && *s->hint) snprintf(line, sizeof line, "%s   ·   %s", k, s->hint);
@@ -1390,7 +1399,7 @@ int tg_ui_dropdown(tg_ui *ui, const char *title, const char *const *options, int
     int w = 520, rowh = 62, h = 16 + 37 + 10 + vis * rowh + 16 + 52;
     int x = c.x + c.w - PAD - w, y = c.y + 214;
     int rx = 0, ry = 0, rw = 0, rh = 0;
-    if (tg_ui_row_box(ui, &rx, &ry, &rw, &rh) == 0) {
+    if (row_box(ui, &rx, &ry, &rw, &rh) == 0) {
         x = rx + rw - w;
         if (x < c.x + PAD) x = c.x + PAD;
         if (x + w > c.x + c.w - PAD) x = c.x + c.w - PAD - w;

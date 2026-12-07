@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
-import { settingsText } from "../../../../host/core/src/plan.ts";
+import { menuText, settingsText } from "../../../../host/core/src/plan.ts";
 import { validateManifest, type Manifest } from "../../../../host/core/src/manifest.ts";
 import type { BundleMod } from "../../../../host/core/src/bundle.ts";
 import { tmpDir } from "../../../../host/leftovers.ts";
@@ -60,10 +60,11 @@ function root(conf?: string, mods = bundle(background)) {
 }
 
 const remember = (r: string) => join(r, "data/vendor/tinkerglass/run/settings.remember");
-function run(r: string, keys: string, dump?: string, keepFocus = false) {
+function run(r: string, keys: string, dump?: string, keepFocus = false, text?: string) {
   if (!keepFocus) rmSync(remember(r), { force: true });
   const p = spawnSync(BIN, [], {
-    env: { ...process.env, TG_ROOT: r, TG_UI_KEYS: keys, TG_UI_FONTS: join(REPO, "device/lib/ui/font"), ...(dump ? { TG_UI_DUMP: dump } : {}) },
+    env: { ...process.env, TG_ROOT: r, TG_UI_KEYS: keys, TG_UI_FONTS: join(REPO, "device/lib/ui/font"),
+      ...(dump ? { TG_UI_DUMP: dump } : {}), ...(text ? { TG_UI_TEXT: text } : {}) },
     encoding: "utf8", timeout: 20000,
   });
   assert.equal(p.status, 0, p.stderr);
@@ -82,7 +83,7 @@ test("schema lines come from mod.json config (strings too, for the readers; the 
   });
   assert.equal(settingsText(bundle(named)), "tinkerglass-settings\t1\nmod\tnamed\tNamed\nstring\tnamed\tname\tgoggles\tYour name\n");
   assert.equal(settingsText([{ manifest: realBackground, files: [] } as BundleMod]),
-    "tinkerglass-settings\t1\nmod\tbackground\tBackground\n" +
+    "tinkerglass-settings\t1\nmod\tbackground\tBackground\nhome\tbackground\t500\tpicture\tstatus\tBackground\t\t\n" +
     "enum\tbackground\tpicture\ttinkerglass\tBackground\ttinkerglass|Aurora|Stars|Contours|My picture|DJI picture\n" +
     "live\tbackground\tpicture\n");
   assert.equal(settingsText([{ manifest: background, files: [] } as BundleMod]),
@@ -269,100 +270,230 @@ test("Stop mods asks first: Back keeps them running, OK stops them", () => {
   assert.ok(stop(r2));
 });
 
-const MENU =
-  "core.settings.0\t100\tTinkerglass\t\t\tbin/s\t\n" +
-  "screencast.0\t250\tScreen Cast\tStream\t\tbin/b\ttoggle\ttoggle\tscreencast/bridge.pid\n" +
-  "screencast.1\t251\tStop Screen Cast\t\t\tbin/b\tstop\thidden\t\n" +
-  "network.0\t260\tWi-Fi\tOn/off\t\tbin/n\tpage\n" +
-  "pcdisplay.0\t300\tPC Display\tThe goggles as a PC screen\t\tbin/p\t\n";
-
+// the network, Screen Cast and PC Display as their mod.json declare them (mods/*/mod.json home)
 const netMod = validateManifest({
-  schema: 2, id: "network", name: "Network", version: "1", summary: "s", build: { preload: { src: ["n.c"] } },
+  schema: 2, id: "network", name: "Network", version: "1", summary: "s", build: { bins: { network: { src: ["n.c"] } } },
+  menu: [{ label: "Wi-Fi", subtitle: "On/off", run: "network", args: ["page"], priority: 260 },
+    { label: "Apply the Wi-Fi mode", run: "network", args: ["apply"], priority: 261, kind: "hidden" }],
   config: { mode: { type: "enum", label: "Mode", default: "off", options: ["off", "ap", "join"], live: true } },
+  home: { order: 10, glyph: "signal", idle: "Off", card: true, footer: "Wi-Fi", pills: ["signal", "person"],
+    cycle: { key: "mode", entry: 1 }, logs: [{ label: "Network", file: "network.log" }] },
 });
+const castMod = validateManifest({
+  schema: 2, id: "screencast", name: "Screen Cast", version: "1", summary: "s",
+  build: { bins: { screencast_bridge: { src: ["b.c"] } } },
+  menu: [{ label: "Screen Cast", subtitle: "Stream", run: "screencast_bridge", args: ["toggle"], priority: 250, kind: "toggle", state: "screencast/bridge.pid" },
+    { label: "Stop Screen Cast", run: "screencast_bridge", args: ["stop"], priority: 251, kind: "hidden" }],
+  config: { enc_mbit: { type: "int", label: "Encoder bitrate", default: 4, min: 2, max: 20, step: 1, unit: "Mbit/s", live: true } },
+  home: { order: 20, glyph: "cast", idle: "Off", hint: "Switch it on to share the view", card: true, footer: "Cast",
+    pills: ["cast"], logs: [{ label: "Bridge", file: "bridge.log" }] },
+});
+const pcMod = validateManifest({
+  schema: 2, id: "pcdisplay", name: "PC Display", version: "1", summary: "s", build: { bins: { pcdisplay_bridge: { src: ["p.c"] } } },
+  menu: [{ label: "PC Display", subtitle: "The goggles as a PC screen", run: "pcdisplay_bridge", args: ["-b"], priority: 200 }],
+  home: { order: 30, glyph: "display", idle: "Idle", hint: "connect over USB" },
+});
+// a mod that has neither menu entries nor settings: only its home declaration puts it on Home
+const radar = validateManifest({
+  schema: 2, id: "radar", name: "Radar", version: "1", summary: "s", build: { bins: { radar: { src: ["r.c"] } } },
+  home: { order: 5, glyph: "devices", idle: "Asleep", hint: "no drones seen", card: true, footer: "Radar",
+    logs: [{ label: "Radar", file: "radar.log" }] },
+});
+const FLIGHT = [netMod, castMod, pcMod, background];
 
-function withMenu() {
-  const r = root(undefined, bundle(background, netMod));
-  writeFileSync(join(r, "vendor/tinkerglass/v1/menu"), MENU);
+function withMenu(...mods: Manifest[]) {
+  const ms = bundle(...(mods.length ? mods : FLIGHT));
+  const r = root(undefined, ms);
+  writeFileSync(join(r, "vendor/tinkerglass/v1/menu"), menuText(ms));
   mkdirSync(join(r, "data/vendor/tinkerglass/run/menu"));
   return r;
 }
 const launched = (r: string) => readFileSync(join(r, "data/vendor/tinkerglass/run/menu/launch.req"), "utf8");
-// accent pixels (tg_ui's C_ACCENT) in a box
+const runDir = (r: string, id: string) => {
+  const d = join(r, "data/vendor/tinkerglass/run", id);
+  mkdirSync(d, { recursive: true });
+  return d;
+};
+const status = (r: string, id: string, ...lines: string[]) => writeFileSync(join(runDir(r, id), "status"), lines.join("\n") + "\n");
+
+// what each frame said (TG_UI_TEXT, device/lib/ui/draw.c)
+const K = { TEXT: 3, HEADER: 6, HERO: 10, LIVE: 11, ROW: 12, ALERT: 13, NOTE: 14, SEGMENT: 15, FILTER: 16, LOG: 18 } as const;
+interface Item { kind: number; label: string; value: string; detail: string; tag: string; sw: number; dot: string; level: number; keys: string; sel: boolean }
+interface Screen { title: string; note: string; live: { label: string; value: string; dot: string }[]; items: Item[] }
+function screens(r: string, keys: string): Screen[] {
+  const file = join(mkdtempSync(join(TMP, "text-")), "screens.txt");
+  run(r, keys, undefined, false, file);
+  const out: Screen[] = [];
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    const f = line.split("\t");
+    if (f[0] === "screen") out.push({ title: f[1], note: f[2], live: [], items: [] });
+    else if (f[0] === "live") out.at(-1)!.live.push({ label: f[1], value: f[2], dot: f[3] });
+    else if (f[0] === "item")
+      out.at(-1)!.items.push({ kind: +f[1], label: f[2], value: f[3], detail: f[4], tag: f[5], sw: +f[6], dot: f[7],
+        level: +f[9], keys: f[10], sel: f[11] === "*" });
+  }
+  return out;
+}
+const last = (r: string, keys: string) => screens(r, keys).at(-1)!;
+const of = (s: Screen, kind: number) => s.items.filter((i) => i.kind === kind);
+const DOT = { GREY: "ff6b7b7e", GREEN: "ff3ec46d", AMBER: "ffffb020", RED: "ffe5484d", BLUE: "ff3b8cf6" };
+
+test("home lines come from mod.json home: cards, footer, pills, cycle, logs", () => {
+  assert.equal(settingsText(bundle(radar)),
+    "tinkerglass-settings\t1\nmod\tradar\tRadar\nhome\tradar\t5\tdevices\tstatus\tRadar\tAsleep\tno drones seen\n" +
+    "card\tradar\nfooter\tradar\tRadar\nlog\tradar\tRadar\tradar.log\n");
+  assert.match(settingsText(bundle(netMod)), /^home\tnetwork\t10\tsignal\tstatus\tWi-Fi\tOff\t$/m, "the label is the first visible entry's");
+  assert.match(settingsText(bundle(netMod)), /^pills\tnetwork\tsignal\|person$/m);
+  assert.match(settingsText(bundle(netMod)), /^cycle\tnetwork\tmode\tnetwork\.1$/m);
+  const bad = (home: object) => () => validateManifest({ ...radar, home });
+  assert.throws(bad({ glyph: "rocket" }), /glyph "rocket" is not one of/);
+  assert.throws(bad({ pills: ["cast", "cast", "cast"] }), /1 to 2 pills/);
+  assert.throws(bad({ cycle: { key: "mode" } }), /not an enum setting/);
+  assert.throws(bad({ status: "../x" }), /bad status file name/);
+  assert.throws(bad({ idle: "a\tb" }), /bad idle/);
+  assert.throws(() => validateManifest({ ...netMod, home: { cycle: { key: "mode", entry: 5 } } }), /not a menu entry/);
+});
+
+test("Home is what the mods declare: cards, rows in their order, the LIVE footer, idle readings", () => {
+  const s = last(withMenu(), "BACK");
+  assert.deepEqual(of(s, K.HERO).map((i) => [i.label, i.value, i.detail]),
+    [["Wi-Fi", "Off", ""], ["Screen Cast", "Off", "Switch it on to share the view"]]);
+  assert.deepEqual(of(s, K.LIVE).map((i) => [i.label, i.value]), [
+    ["Wi-Fi", "Off"], ["Screen Cast", "Off  ·  Switch it on to share the view"], ["PC Display", "Idle  ·  connect over USB"],
+    ["Background", "tinkerglass  ·  DJI pictures"]]);
+  assert.deepEqual(s.live.map((l) => [l.label, l.value, l.dot]), [["Wi-Fi", "Off", DOT.GREY], ["Cast", "Off", DOT.GREY]]);
+  const wifi = of(s, K.LIVE)[0];
+  assert.ok(wifi.sel, "the first mod row has the keys");
+  assert.equal(wifi.keys, "OK  open   ·   ‹ ›  Mode", "its hint names the cycle");
+  assert.deepEqual(of(s, K.LIVE).map((i) => i.sw), [-1, 0, -1, -1], "Screen Cast's toggle is a switch");
+});
+
+test("a live status fills the card, the row, the footer and the devices; a dead writer is idle again", () => {
+  const r = withMenu();
+  status(r, "network", `pid=${process.pid}`, "tone=green", "value=Joined home", "detail=192.168.1.5  ·  -40 dBm", "short=Joined",
+    "tag=JOIN", "glyph=signal", "level=3", "device=192.168.1.20\tphone");
+  status(r, "screencast", `pid=${process.pid}`, "tone=green", "value=2 watching", "short=2 watching",
+    "viewer=192.168.1.20\t50 fps", "viewer=192.168.1.30\t50 fps");
+  const s = last(r, "BACK");
+  const [wifi, cast] = of(s, K.HERO);
+  assert.deepEqual([wifi.value, wifi.detail, wifi.tag, wifi.dot, wifi.level], ["Joined home", "192.168.1.5  ·  -40 dBm", "JOIN", DOT.GREEN, 3]);
+  assert.deepEqual([cast.value, cast.dot], ["2 watching", DOT.GREEN]);
+  assert.equal(of(s, K.LIVE)[0].value, "Joined home  ·  192.168.1.5  ·  -40 dBm");
+  assert.deepEqual(s.live.map((l) => [l.value, l.dot]), [["Joined", DOT.GREEN], ["2 watching", DOT.GREEN]]);
+  assert.ok(of(s, K.HEADER).some((h) => h.label === "DEVICES & VIEWERS  ·  1 device  ·  2 watching"), "one address, merged");
+  assert.deepEqual(of(s, K.ROW).map((i) => [i.label, i.value, i.tag, i.dot]),
+    [["192.168.1.20", "phone", "50 fps", DOT.GREEN], ["192.168.1.30", "a PC or phone", "50 fps", DOT.GREEN]]);
+  status(r, "network", "pid=999999999", "tone=green", "value=Joined home");
+  const gone = last(r, "BACK");
+  assert.deepEqual([of(gone, K.HERO)[0].value, of(gone, K.HERO)[0].dot], ["Off", DOT.GREY]);
+  assert.deepEqual(gone.live[0], { label: "Wi-Fi", value: "Off", dot: DOT.GREY });
+});
+
+test("a mod gets a row, a card, a footer line, devices and a Logs source only by declaring them", () => {
+  const r = withMenu(radar, netMod, castMod, background);
+  const idle = last(r, "BACK");
+  assert.equal(of(idle, K.HERO)[0].label, "Radar", "its order puts its card first");
+  assert.equal(of(idle, K.HERO).length, 2, "two cards at most (contract home.cards)");
+  assert.deepEqual([of(idle, K.LIVE)[0].label, of(idle, K.LIVE)[0].value, of(idle, K.LIVE)[0].dot],
+    ["Radar", "Asleep  ·  no drones seen", DOT.GREY]);
+  assert.equal(idle.live[0].label, "Radar");
+  status(r, "radar", "tone=blue", "value=3 drones", "detail=nearest 120 m", "short=3 seen", "device=10.0.0.7\tmavic");
+  writeFileSync(join(runDir(r, "radar"), "radar.log"), "1700000000 cannot reach the receiver\n1700000001 sweep done\n");
+  const s = last(r, "BACK");
+  assert.deepEqual([of(s, K.HERO)[0].value, of(s, K.HERO)[0].dot], ["3 drones", DOT.BLUE]);
+  assert.deepEqual(s.live[0], { label: "Radar", value: "3 seen", dot: DOT.BLUE });
+  assert.deepEqual(of(s, K.ROW).map((i) => [i.label, i.value]), [["10.0.0.7", "mavic"]]);
+  assert.deepEqual(of(s, K.ALERT).map((i) => i.label), ["cannot reach the receiver"], "its log feeds RECENT ERRORS");
+  const logs = last(r, "UP,DOWN,DOWN,DOWN,OK,RIGHT");
+  assert.deepEqual(of(logs, K.SEGMENT).map((i) => [i.label, i.value]),
+    [["Tinkerglass", "0"], ["Radar", "1"], ["Network", "0"], ["Bridge", "0"]]);
+  assert.deepEqual(of(logs, K.LOG).map((i) => [i.label, i.value]), [["sweep done", ""], ["cannot reach the receiver", ""]],
+    "newest first, its number prefix dropped");
+  run(r, "OK,BACK");
+  assert.ok(!existsSync(join(r, "data/vendor/tinkerglass/run/menu/launch.req")), "OK on a row with nothing to open does nothing");
+});
+
+test("Home keeps four mod rows and points the rest to Settings", () => {
+  const s = last(withMenu(...FLIGHT, tones, level), "BACK");
+  assert.equal(of(s, K.LIVE).length, 4);
+  assert.equal(of(s, K.NOTE)[0].label, "2 more mods in Settings");
+  const r = withMenu(...FLIGHT, tones, level);
+  run(r, "DOWN,DOWN,DOWN,DOWN,OK");
+  assert.equal(launched(r), "network.0\n", "the fifth Down wraps to the Wi-Fi row");
+});
+
+test("a toggle row is a switch: OK, Left and Right ask core.menu to run it", () => {
+  for (const key of ["OK", "RIGHT", "LEFT"]) {
+    const r = withMenu();
+    const s = last(r, `DOWN,${key},BACK`);
+    assert.equal(launched(r), "screencast.0\n");
+    assert.deepEqual([of(s, K.LIVE)[1].value, of(s, K.LIVE)[1].dot], ["Starting…", DOT.AMBER], "until the state file answers");
+  }
+});
+
+test("the switch shows on while the program in its state file lives, off otherwise", () => {
+  const r = withMenu();
+  const row = () => of(last(r, "BACK"), K.LIVE)[1];
+  assert.equal(row().sw, 0);
+  writeFileSync(join(runDir(r, "screencast"), "bridge.pid"), `${process.pid}\n`);
+  assert.deepEqual([row().sw, row().value], [1, "On"], "on, before its status");
+  writeFileSync(join(runDir(r, "screencast"), "bridge.pid"), "999999999\n");
+  assert.equal(row().sw, 0, "a dead pid is off");
+});
+
+test("OK on a row opens the mod's screen and closes the menu; a hidden entry is not listed", () => {
+  const r = withMenu();
+  run(r, "OK");
+  assert.equal(launched(r), "network.0\n");
+  run(r, "DOWN,DOWN,OK");
+  assert.equal(launched(r), "pcdisplay.0\n");
+  const apps = last(withMenu(), "UP,DOWN,OK");
+  assert.deepEqual(apps.items.filter((i) => i.kind !== K.HEADER).map((i) => i.label), ["PC Display", "Screen Cast", "Wi-Fi"]);
+});
+
+test("Left/Right on a row with a cycle step the setting at once, in place, and run its entry", () => {
+  const r = withMenu();
+  const cfg = () => readFileSync(join(r, "data/vendor/tinkerglass/config/network.conf"), "utf8");
+  writeFileSync(join(r, "data/vendor/tinkerglass/config/network.conf"), "mode=join\nssid=home\n");
+  const s = last(r, "RIGHT,BACK");
+  assert.match(cfg(), /^mode=off$/m, "join wraps to off");
+  assert.match(cfg(), /^ssid=home$/m);
+  assert.equal(launched(r), "network.1\n", "the hidden entry that applies it");
+  assert.deepEqual([s.title, s.note], ["Home", "Mode  off"], "no page, no dropdown");
+  run(r, "LEFT,LEFT,BACK");
+  assert.match(cfg(), /^mode=ap$/m);
+});
+
+test("the bitrate is on the Screen Cast page, not on a Home slider", () => {
+  const settingsOnly = validateManifest({ ...castMod, menu: undefined, home: undefined, build: { preload: { src: ["c.c"] } } });
+  const r = root(undefined, bundle(settingsOnly));
+  run(r, "RIGHT,BACK");
+  assert.ok(!existsSync(join(r, "data/vendor/tinkerglass/config/screencast.conf")), "Home writes nothing");
+  // Settings, Screen Cast, Right on the bitrate, Back applies
+  run(r, "UP,DOWN,DOWN,OK,OK,RIGHT,BACK,BACK");
+  assert.equal(readFileSync(join(r, "data/vendor/tinkerglass/config/screencast.conf"), "utf8"), "enc_mbit=5\n");
+  assert.ok(!reload(r), "live: no UI reload");
+});
+
+test("keys: Up from the first row enters the rail, Up/Down preview categories, Right or OK enters, Left leaves a row", () => {
+  const r = withMenu();
+  assert.deepEqual(screens(r, "UP,DOWN,DOWN,DOWN,BACK").map((s) => s.title).slice(1), ["Home", "Apps", "Mod settings", "Logs"]);
+  assert.equal(last(r, "UP,UP,RIGHT").title, "System", "the rail wraps");
+  assert.equal(last(r, "DOWN,DOWN,LEFT,DOWN,OK").title, "Apps", "Left on a row with nothing to step goes to the rail");
+  assert.equal(last(r, "UP,DOWN,OK,BACK,OK").title, "Apps", "Back from the content closes: the OK after it is never read");
+});
+
+// tg_ui's colours in a box of a dumped frame
 function count(ppm: string, x0: number, y0: number, x1: number, y1: number, rgb: number[]) {
   const at = pixels(ppm);
   let n = 0;
   for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) if (at(x, y).join() === rgb.join()) n++;
   return n;
 }
-const ACCENT = [0x5f, 0xd4, 0xc4];
-// the Screen Cast mod row's switch, under the two cards and the MODS header
-const SWITCH = [1480, 529, 1534, 559] as const;
-
-test("a toggle entry is a switch: OK asks core.menu to run it and the list stays", () => {
-  const r = withMenu();
-  run(r, "DOWN,OK");
-  assert.equal(launched(r), "screencast.0\n");
-});
-
-test("a hidden entry is not listed; OK on the Wi-Fi mod row opens its screen and closes the menu", () => {
-  const r = withMenu();
-  run(r, "OK");
-  assert.equal(launched(r), "network.0\n");
-});
-
-test("Home lists a live row per mod: OK on PC Display opens it", () => {
-  const r = withMenu();
-  run(r, "DOWN,DOWN,OK");
-  assert.equal(launched(r), "pcdisplay.0\n");
-});
-
-test("Home keeps four mod rows and points the rest to Settings", () => {
-  const r = root(undefined, bundle(background, netMod, tones, level));
-  writeFileSync(join(r, "vendor/tinkerglass/v1/menu"), MENU);
-  mkdirSync(join(r, "data/vendor/tinkerglass/run/menu"));
-  run(r, "DOWN,DOWN,DOWN,DOWN,OK");
-  assert.equal(launched(r), "network.0\n", "the fifth Down wraps to the Wi-Fi row");
-});
-
 const lastFrame = (dir: string, prefix: string) => {
   const names = readdirSync(dir).filter((f) => f.startsWith(prefix)).sort();
   return join(dir, names[names.length - 1]);
 };
-
-test("the switch shows on while the program in its state file lives, off otherwise", () => {
-  const r = withMenu();
-  const dir = mkdtempSync(join(TMP, "frames-"));
-  run(r, "BACK", join(dir, "off-%02d.ppm"));
-  mkdirSync(join(r, "data/vendor/tinkerglass/run/screencast"));
-  writeFileSync(join(r, "data/vendor/tinkerglass/run/screencast/bridge.pid"), `${process.pid}\n`);
-  run(r, "BACK", join(dir, "on-%02d.ppm"));
-  assert.equal(count(lastFrame(dir, "off-"), ...SWITCH, ACCENT), 0);
-  assert.ok(count(lastFrame(dir, "on-"), ...SWITCH, ACCENT) > 500);
-  writeFileSync(join(r, "data/vendor/tinkerglass/run/screencast/bridge.pid"), "999999999\n");
-  run(r, "BACK", join(dir, "gone-%02d.ppm"));
-  assert.equal(count(lastFrame(dir, "gone-"), ...SWITCH, ACCENT), 0, "a dead pid is off");
-});
-
-// the joined link's first signal bar in the Wi-Fi tile's glyph
-const DOT = [714, 280, 722, 288] as const;
-
-test("the Home tiles: a green dot for a joined network whose holder lives, grey when it is gone", () => {
-  const r = withMenu();
-  const run_ = join(r, "data/vendor/tinkerglass/run/network");
-  mkdirSync(run_);
-  const state = (pid: number) => writeFileSync(join(run_, "network.state"),
-    `state=up\nlink=wifi\nmode=join\npid=${pid}\nstart=1\ninterface=wlan0\naddress=192.168.1.5\nssid=home\nband=2.4 GHz\n`);
-  const dir = mkdtempSync(join(TMP, "frames-"));
-  state(process.pid);
-  run(r, "BACK", join(dir, "up-%02d.ppm"));
-  state(999999999);
-  run(r, "BACK", join(dir, "gone-%02d.ppm"));
-  const GREEN = [0x3e, 0xc4, 0x6d], GREY = [0x6b, 0x7b, 0x7e];
-  assert.ok(count(lastFrame(dir, "up-"), ...DOT, GREEN) > 5);
-  assert.equal(count(lastFrame(dir, "gone-"), ...DOT, GREEN), 0);
-  assert.ok(count(lastFrame(dir, "gone-"), ...DOT, GREY) > 5);
-});
 
 test("the rail previews a category while it has the keys, and Right opens it", () => {
   const r = withMenu();
@@ -376,20 +507,44 @@ test("the rail previews a category while it has the keys, and Right opens it", (
   assert.ok(home > 100 && apps > 100);
 });
 
+const LOGS = "UP,DOWN,DOWN,DOWN,OK";
+const APP_LOG =
+  "2026-12-06T05:30:00.000Z I network[12] first line\n" +
+  "2026-12-06T05:30:01.000Z W network[12] second line\n" +
+  "2026-12-06T05:30:02.000Z E menu[9] third line\n";
+
 test("Logs: source pills and filter chips; Right filters the level; the rail marks errors", () => {
   const r = withMenu();
-  const log = join(r, "data/vendor/tinkerglass/log/tinkerglass.log");
-  writeFileSync(log,
-    "2026-12-06T05:30:00.000Z I network[12] first line\n" +
-    "2026-12-06T05:30:01.000Z W network[12] second line\n" +
-    "2026-12-06T05:30:02.000Z E menu[9] third line\n");
+  writeFileSync(join(r, "data/vendor/tinkerglass/log/tinkerglass.log"), APP_LOG);
   const dir = mkdtempSync(join(TMP, "frames-"));
   // Logs, then Down to the level chip and Right: Warnings + errors
-  run(r, "UP,DOWN,DOWN,DOWN,OK,DOWN,DOWN,DOWN,RIGHT,BACK", join(dir, "logs-%02d.ppm"));
+  run(r, `${LOGS},DOWN,DOWN,DOWN,RIGHT,BACK`, join(dir, "logs-%02d.ppm"));
   const frame = lastFrame(dir, "logs-");
   const RED = [0xff, 0x6b, 0x6b], AMBER = [0xff, 0xb0, 0x20];
   assert.ok(count(frame, 700, 350, 1560, 700, RED) > 50, "the error line is red");
   assert.ok(count(frame, 700, 350, 1560, 700, AMBER) > 50, "the warning line is amber");
+});
+
+test("Logs filters: level steps, the mod filter lists the components, sources switch", () => {
+  const r = withMenu();
+  writeFileSync(join(r, "data/vendor/tinkerglass/log/tinkerglass.log"), APP_LOG);
+  writeFileSync(join(runDir(r, "network"), "network.log"), "1700000000 up wifi join on wlan0\n");
+  const all = last(r, LOGS);
+  assert.deepEqual(of(all, K.SEGMENT).map((i) => i.label), ["Tinkerglass", "Network", "Bridge"]);
+  assert.deepEqual(of(all, K.FILTER).map((i) => i.label), ["All levels", "All mods"]);
+  assert.deepEqual(of(all, K.LOG).filter((i) => i.value.startsWith("05:30")).map((i) => [i.label, i.value]),
+    [["third line", "05:30:02"], ["second line", "05:30:01"], ["first line", "05:30:00"]], "newest first, after the app's own");
+  // the level chip: Right twice is Errors only
+  assert.deepEqual(of(last(r, `${LOGS},DOWN,DOWN,DOWN,RIGHT,RIGHT`), K.LOG).map((i) => i.label), ["third line"]);
+  // the mod chip: Right picks the first component seen, network
+  const mod = last(r, `${LOGS},DOWN,DOWN,DOWN,DOWN,RIGHT`);
+  assert.equal(of(mod, K.FILTER)[1].label, "network");
+  assert.deepEqual(of(mod, K.LOG).map((i) => i.label), ["second line", "first line"]);
+  // Right on the source pill: the network's own log, its time prefix dropped
+  const net = last(r, `${LOGS},RIGHT`);
+  assert.deepEqual(of(net, K.SEGMENT).map((i) => i.value), ["0", "1", "0"]);
+  assert.deepEqual(of(net, K.FILTER).map((i) => i.label), ["All levels"], "no mod filter on a mod's own log");
+  assert.deepEqual(of(net, K.LOG).map((i) => i.label), ["up wifi join on wlan0"]);
 });
 
 test("recent errors: the two newest across sources; OK opens Logs at that error", () => {
@@ -397,44 +552,17 @@ test("recent errors: the two newest across sources; OK opens Logs at that error"
   writeFileSync(join(r, "data/vendor/tinkerglass/log/tinkerglass.log"),
     "2026-12-06T05:30:02.000Z E menu[9] first error\n" +
     "2026-12-06T05:30:05.000Z E settings[9] newest error\n");
-  writeFileSync(join(r, "data/vendor/tinkerglass/run/network.log"),
-    "2026-12-06T05:30:04.000Z E network[9] middle error\n");
-  const dir = mkdtempSync(join(TMP, "frames-"));
-  run(r, "BACK", join(dir, "home-%02d.ppm"));
-  const home = lastFrame(dir, "home-");
-  const RED = [0xff, 0x6b, 0x6b], TAB_RED = [0xe5, 0x48, 0x4d];
-  assert.ok(count(home, 690, 600, 1560, 935, RED) > 90, "two error rows");
-  assert.ok(count(home, 560, 540, 650, 590, TAB_RED) > 100, "the Logs tab dot counts all sources");
+  writeFileSync(join(runDir(r, "network"), "network.log"), "2026-12-06T05:30:04.000Z E network[9] middle error\n");
+  const home = last(r, "BACK");
+  assert.deepEqual(of(home, K.ALERT).map((i) => [i.label, i.value]),
+    [["settings  ·  newest error", "05:30:05"], ["network  ·  middle error", "05:30:04"]]);
   // four mod rows after the focused Wi-Fi row, then the first recent error
-  run(r, "DOWN,DOWN,DOWN,DOWN,OK", join(dir, "jump-%02d.ppm"));
-  const jump = lastFrame(dir, "jump-");
-  const TITLE = [0xe8, 0xf1, 0xf1];
-  assert.ok(count(home, 690, 130, 1300, 205, TITLE) > 100);
-  assert.ok(count(jump, 690, 130, 1300, 205, TITLE) > 100);
-  assert.notEqual(count(home, 690, 130, 1300, 205, TITLE), count(jump, 690, 130, 1300, 205, TITLE),
-    "the title is Logs, not Home");
-});
-
-const cast = validateManifest({
-  schema: 2, id: "screencast", name: "Screen Cast", version: "1", summary: "s", build: { preload: { src: ["c.c"] } },
-  config: { enc_mbit: { type: "int", label: "Encoder bitrate", default: 4, min: 2, max: 20, step: 1, live: true } },
-});
-
-test("Right on the Home Wi-Fi mode cycles it in place; no page, no dropdown", () => {
-  const r = withMenu();
-  writeFileSync(join(r, "data/vendor/tinkerglass/config/network.conf"), "mode=join\nssid=home\n");
-  run(r, "RIGHT,BACK");
-  assert.match(readFileSync(join(r, "data/vendor/tinkerglass/config/network.conf"), "utf8"), /^mode=ap$/m);
-});
-
-test("the bitrate is on the Screen Cast page, not on a Home slider", () => {
-  const r = root(undefined, bundle(cast));
-  run(r, "RIGHT,BACK");
-  assert.ok(!existsSync(join(r, "data/vendor/tinkerglass/config/screencast.conf")), "Home writes nothing");
-  // Settings, Screen Cast, Right on the bitrate, Back applies
-  run(r, "UP,DOWN,DOWN,OK,OK,RIGHT,BACK,BACK");
-  assert.equal(readFileSync(join(r, "data/vendor/tinkerglass/config/screencast.conf"), "utf8"), "enc_mbit=5\n");
-  assert.ok(!reload(r), "live: no UI reload");
+  const jump = last(r, "DOWN,DOWN,DOWN,DOWN,OK");
+  assert.equal(jump.title, "Logs");
+  assert.equal(of(jump, K.FILTER)[0].label, "Errors");
+  assert.deepEqual(of(jump, K.LOG).map((i) => i.label), ["newest error", "first error"]);
+  const second = last(r, "DOWN,DOWN,DOWN,DOWN,DOWN,OK");
+  assert.deepEqual(of(second, K.SEGMENT).map((i) => i.value), ["0", "1", "0"], "the network's error opens its source");
 });
 
 test("the last category and its row come back on the next open", () => {

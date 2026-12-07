@@ -49,6 +49,7 @@ test("the settings app gets the picture choice", () => {
   assert.equal(settingsText([{ manifest, files: [] } as BundleMod]), [
     "tinkerglass-settings\t1",
     "mod\tbackground\tBackground",
+    "home\tbackground\t500\tpicture\tstatus\tBackground\t\t",
     "enum\tbackground\tpicture\ttinkerglass\tBackground\ttinkerglass|Aurora|Stars|Contours|My picture|DJI picture",
     "live\tbackground\tpicture",
   ].join("\n") + "\n");

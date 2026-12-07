@@ -205,3 +205,13 @@ void wifi_signal(const char *mode, const char *ifname, const char *peer, wifi_si
     band_of(s);
     if (!s->have_rssi) snprintf(s->error, sizeof s->error, "no signal reading");
 }
+
+int wifi_rssi(const char *ifname, int *dbm) {
+    char wl[4096];
+    wifi_signal_t s;
+    memset(&s, 0, sizeof s);
+    read_file(TG_WIFI_PROC_WIRELESS, wl, sizeof wl);
+    if (!parse_proc_wireless(wl, ifname, &s)) return 0;
+    *dbm = s.rssi;
+    return 1;
+}

@@ -523,7 +523,12 @@ typedef struct {
     uint32_t px[TG_STATUS_BADGE_W * TG_STATUS_BADGE_H];
 } badge_job;
 
-static char g_bstate_path[300], g_bviewers_path[300], g_bbridge_path[300], g_bfailure_path[300];
+/* the mods that declare pills (the settings file's home and pills lines), in Home order */
+static struct {
+    char path[300], glyph[TG_HOME_PILLS][16];
+    int n, order;
+} g_bsrc[TG_STATUS_BADGE_MAX];
+static int g_nbsrc;
 static badge_state g_badge;
 static int g_badge_ver;
 static badge_show g_badge_show;
@@ -542,33 +547,57 @@ static int file_read(const char *path, char *b, int n) {
     return (int)r;
 }
 
+static void badge_load(void) {
+    static char text[65536];
+    char p[300];
+    snprintf(p, sizeof p, "%s/%s", TG_PATH_CURRENT, TG_FILE_SETTINGS);
+    if (file_read(p, text, sizeof text) < 0) return;
+    /* every home line, not only those with pills: the pills line names one of them */
+    enum { HOMES = 32 };
+    char status[HOMES][96] = { { 0 } }, ids[HOMES][64] = { { 0 } };
+    int order[HOMES] = { 0 }, nhome = 0;
+    char *save = NULL;
+    for (char *l = strtok_r(text, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
+        char kind[8], id[64], a[16], b[16], c[96], g[2 * 16 + 2];
+        if (sscanf(l, "home\t%63[^\t]\t%15[^\t]\t%15[^\t]\t%95[^\t]", id, a, b, c) == 4 ||
+            sscanf(l, "home\t%63[^\t]\t%15[^\t]\t\t%95[^\t]", id, a, c) == 3) {
+            if (nhome >= HOMES) continue;
+            snprintf(ids[nhome], sizeof ids[0], "%s", id);
+            snprintf(status[nhome], sizeof status[0], "%s", c);
+            order[nhome++] = atoi(a);
+        } else if (sscanf(l, "%7[^\t]\t%63[^\t]\t%33s", kind, id, g) == 3 && !strcmp(kind, "pills")) {
+            int h = -1;
+            for (int i = 0; i < nhome; i++) if (!strcmp(ids[i], id)) h = i;
+            if (h < 0 || g_nbsrc >= TG_STATUS_BADGE_MAX) continue;
+            int at = g_nbsrc++;
+            while (at > 0 && g_bsrc[at - 1].order > order[h]) { g_bsrc[at] = g_bsrc[at - 1]; at--; }
+            memset(&g_bsrc[at], 0, sizeof g_bsrc[at]);
+            g_bsrc[at].order = order[h];
+            snprintf(g_bsrc[at].path, sizeof g_bsrc[at].path, "%s/%s/%s", TG_PATH_RUN, strncmp(id, "core.", 5) ? id : id + 5, status[h]);
+            for (char *gs = NULL, *t = strtok_r(g, "|", &gs); t && g_bsrc[at].n < TG_HOME_PILLS; t = strtok_r(NULL, "|", &gs))
+                snprintf(g_bsrc[at].glyph[g_bsrc[at].n++], 16, "%s", t);
+        }
+    }
+    TG_LOG(H, TG_INFO, "status badge: pills from %d mod%s", g_nbsrc, g_nbsrc == 1 ? "" : "s");
+}
+
 static void badge_sample(void) {
-    char b[4096], v[16], p[64];
+    char b[TG_HOME_STATUS_MAX], v[16], p[64], stat[512];
     badge_state s;
     if (__atomic_exchange_n(&g_badge_retry, 0, __ATOMIC_RELAXED)) g_badge_posted_show = -1;
     memset(&s, 0, sizeof s);
-    g_badge_show = badge_show_of(H->cfg_get("network", "status_icons", v, sizeof v) < 0 ? NULL : v);
-    if (file_read(g_bstate_path, b, sizeof b) >= 0) badge_parse_state(b, &s);
-    if (s.net != BADGE_NET_OFF) {
-        snprintf(p, sizeof p, "/proc/%ld/stat", s.pid);
-        badge_resolve_holder(&s, file_read(p, b, sizeof b) < 0 ? NULL : b);
+    g_badge_show = badge_show_of(H->cfg_get(NULL, "status_icons", v, sizeof v) < 0 ? NULL : v);
+    for (int i = 0; i < g_nbsrc; i++) {
+        tg_status st;
+        int live = file_read(g_bsrc[i].path, b, sizeof b) >= 0;
+        if (live) {
+            tg_status_parse(b, &st);
+            snprintf(p, sizeof p, "/proc/%ld/stat", st.pid);
+            live = tg_status_alive(&st, st.pid > 1 && file_read(p, stat, sizeof stat) >= 0 ? stat : NULL);
+        }
+        badge_add(&s, (const char (*)[16])g_bsrc[i].glyph, g_bsrc[i].n, live ? &st : NULL);
     }
-    if (s.net == BADGE_NET_OFF) {
-        int mode = H->cfg_get("network", "mode", v, sizeof v) >= 0 && strcmp(v, "off");
-        s.ap = mode && !strcmp(v, "ap");
-        s.failed = mode && access(g_bfailure_path, F_OK) == 0;
-    }
-    if (s.net == BADGE_NET_UP && !s.ap && file_read(TG_WIFI_PROC_WIRELESS, b, sizeof b) >= 0)
-        badge_parse_wireless(b, s.ifname, &s);
-    if (s.net == BADGE_NET_UP && s.ap && file_read(TG_WIFI_PROC_ARP, b, sizeof b) >= 0)
-        s.clients = badge_parse_arp(b, s.ifname);
-    if (file_read(g_bviewers_path, b, sizeof b) >= 0) {
-        badge_parse_viewers(b, &s);
-        long bp = file_read(g_bbridge_path, b, sizeof b) >= 0 ? atol(b) : 0;
-        snprintf(p, sizeof p, "/proc/%ld/stat", bp);
-        badge_resolve_bridge(&s, bp > 1 && file_read(p, b, sizeof b) >= 0 ? b : NULL, bp);
-    }
-    if (!badge_same(&g_badge, &s, TG_STATUS_BADGE_WEAK_DBM)) {
+    if (!badge_same(&g_badge, &s)) {
         g_badge = s;
         g_badge_ver++;
     }
@@ -632,14 +661,14 @@ static void badge_apply(void *arg) {
 }
 
 static void badge_sync(void) {
-    int show = badge_shown(g_badge_show, &g_badge, TG_STATUS_BADGE_WEAK_DBM, __atomic_load_n(&g_hidden_now, __ATOMIC_RELAXED),
+    int show = badge_shown(g_badge_show, &g_badge, __atomic_load_n(&g_hidden_now, __ATOMIC_RELAXED),
                            __atomic_load_n(&g_ui_busy, __ATOMIC_RELAXED));
     if (show == g_badge_posted_show &&
         (!show || (g_badge_ver == g_badge_posted_ver && g_badge_show == g_badge_posted_mode))) return;
     badge_job *j = malloc(sizeof *j);
     if (!j) return;
     j->show = show;
-    if (show) badge_render(j->px, TG_STATUS_BADGE_W, TG_STATUS_BADGE_H, g_badge_show, &g_badge, TG_STATUS_BADGE_WEAK_DBM);
+    if (show) badge_render(j->px, TG_STATUS_BADGE_W, TG_STATUS_BADGE_H, g_badge_show, &g_badge);
     if (api_ui_post(badge_apply, j) < 0) { free(j); return; }
     g_badge_posted_show = show;
     g_badge_posted_mode = g_badge_show;
@@ -1029,10 +1058,7 @@ int tg_mod_init(const tg_host *host) {
     snprintf(g_cap, sizeof g_cap, "%s/%s", run, strchr(TG_FILE_SCREENCAP, '/') + 1);
     snprintf(g_pop, sizeof g_pop, "%s/%s", run, strchr(TG_FILE_POPUP, '/') + 1);
     snprintf(g_pop_lock, sizeof g_pop_lock, "%s/%s", run, strchr(TG_FILE_POPUP_LOCK, '/') + 1);
-    snprintf(g_bstate_path, sizeof g_bstate_path, "%s/%s", TG_PATH_RUN, TG_STATUS_BADGE_STATE);
-    snprintf(g_bviewers_path, sizeof g_bviewers_path, "%s/%s", TG_PATH_RUN, TG_STATUS_BADGE_VIEWERS);
-    snprintf(g_bbridge_path, sizeof g_bbridge_path, "%s/%s", TG_PATH_RUN, TG_STATUS_BADGE_BRIDGE_PID);
-    snprintf(g_bfailure_path, sizeof g_bfailure_path, "%s/%s", TG_PATH_RUN, TG_STATUS_BADGE_FAILURE);
+    badge_load();
 
     push_frame_fn real = (push_frame_fn)dlsym(RTLD_NEXT, "duss_hal_display_push_frame");
     if (!real) {

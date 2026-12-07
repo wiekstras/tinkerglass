@@ -30,7 +30,6 @@ a link instead of running radio code themselves.
 | `channel_5g` | `off` | `ap` only: `off`, or `36`, `40`, `44`, `48` to host on 5 GHz instead (needs `country`) |
 | `band` | `auto` | where the radio may scan, join and host: `auto`, `5low`, `5`, `24` (below) |
 | `country` | empty | `ap` on 5 GHz only: two capitals (`US`, `DE`, `JP` …), the regulatory domain hostapd uses |
-| `status_icons` | `all` | the network, Screen Cast and hotspot-device icons by DJI's readouts (core.display): `all` (grey when off), `active` (only those that are on), `off` |
 
 They apply at once: while a link is up, its holder sees a change of the mode or of the settings that
 mode uses, takes the link down and runs `up` again (mode `off`: it stays down); a link that is down
@@ -89,6 +88,7 @@ network down --holder=PID:START   take it down only if that holder (as `up` prin
 network status [--json]
 network signal [--json] [--peer IP]   the link's signal strength, as JSON
 network toggle                    down when up, else up
+network apply                     after a mode change: up when down (mode not off); a link that is up follows by itself
 network page                      the goggles' Wi-Fi page (Tinkerglass → Wi-Fi)
 ```
 
@@ -174,6 +174,19 @@ stale: the next `up` replaces it, and `down` resets the interface it names (unle
 runs). `up` and `down` take an exclusive lock on `network.state.lock` while they decide what the
 file means, the holder publishes itself and marks its teardown under it, and the file is published
 complete.
+
+### Status file `$TG_RUN_ROOT/network/status`
+
+What the goggles' Home (the Wi-Fi card and row, the LIVE footer, DEVICES & VIEWERS) and the pills
+by DJI's readouts show, in the format of [docs/mods.md](../../docs/mods.md#home): written by
+whatever changes the state (`up`, `down`, `apply`, a failure) and by the holder each second for the
+signal and the hotspot's devices (complete ARP rows on its interface, named from dnsmasq's leases),
+only when it changed. Hotspot: green, the name, address and device count, an antenna and a person
+pill with the count. Join: green (amber below contract `network.weak_dbm`), the network, address
+and dBm (to 5 dB), signal bars. Starting or stopping: amber. Down: grey `Off`, `Mode is …`; red
+`Failed` with the reason while the `failure` file is there and the mode is not off. The Home row's
+Left/Right steps `mode` and runs the hidden entry `network apply`. The pills' `status_icons`
+setting is core.display's.
 
 ### Asking for a link from another mod
 

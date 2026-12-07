@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/statvfs.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
+#include "tg_status.h"
 #include "tg_ui.h"
 #include "tgc.h"
 
@@ -35,7 +36,6 @@ typedef struct {
 
 static modset_t g_mods[MAX_MODS];
 static int g_nmods;
-static void mod_values(const modset_t *m, char *out, size_t n);
 
 #define MAX_APPS 16
 enum { APP_APP, APP_TOGGLE, APP_ACTION };
@@ -48,6 +48,21 @@ typedef struct {
 static app_t g_apps[MAX_APPS];
 static int g_napps;
 
+/* a mod as Home shows it: what its mod.json `home` declares (docs/mods.md) and its status file now */
+typedef struct {
+    char id[TXT], label[TXT], glyph[16], status[TXT], idle[TXT], hint[TXT], footer[24], cycle[40], cycle_entry[TXT];
+    int order, declared, card, live;
+    tg_status st;
+} home_t;
+static home_t g_home[MAX_MODS];
+static int g_nhome;
+
+typedef struct { char label[24], path[TGC_PATH_MAX]; } source_t;
+static source_t g_sources[TG_HOME_SOURCES];
+static int g_nsources;
+
+static const uint32_t TONE_DOT[] = { TG_UI_DOT_GREY, TG_UI_DOT_GREEN, TG_UI_DOT_AMBER, TG_UI_DOT_RED, TG_UI_DOT_BLUE };
+
 #define REFRESH_MS 1500
 #define PENDING_MS 400
 #define WANT_MS 8000
@@ -57,12 +72,8 @@ static char g_str[320][192];
 static int g_strn;
 static int g_home_seed, g_seeded;
 static int g_error_total;
-static char g_err_text[2][176], g_err_time[2][12];
-static int g_err_src[2], g_nerr;
-
-static int tail_scan(void);
-static void source_path(int src, char *p, size_t n);
-static void change(field_t *f, int dir);
+static char g_err_text[TG_HOME_ERRORS][176], g_err_time[TG_HOME_ERRORS][12];
+static int g_err_src[TG_HOME_ERRORS], g_nerr;
 
 static const char *strf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static const char *strf(const char *fmt, ...) {
@@ -133,274 +144,94 @@ static int toggle_on(const app_t *a) {
     return pid_alive(state_value(b, "pid", v, sizeof v) ? atol(v) : atol(b));
 }
 
-typedef struct {
-    char value[TXT], detail[TXT], shot[24], shortv[24];
-    uint32_t dot;
-    int bars, ap, failed;
-    int viewers, fps, kbit;
-} status_t;
-
-static int proc_rssi(const char *ifname, int *out) {
-    char p[TGC_PATH_MAX], text[4096], line[256];
-    size_t il = strlen(ifname);
-    if (!il || tgc_read(tgc_path(p, sizeof p, "/proc/net/wireless"), text, sizeof text) < 0) return 0;
-    for (const char *s = text; s && *s; s = strchr(s, '\n') ? strchr(s, '\n') + 1 : NULL) {
-        size_t l = strcspn(s, "\n");
-        if (l >= sizeof line) l = sizeof line - 1;
-        memcpy(line, s, l);
-        line[l] = 0;
-        char *p = line;
-        while (*p == ' ' || *p == '\t') p++;
-        if (strncmp(p, ifname, il) || p[il] != ':') continue;
-        char a[24], b[24], c[24];
-        if (sscanf(p + il + 1, "%23s %23s %23s", a, b, c) != 3) return 0;
-        int v = atoi(c);
-        if (v > 0 && v < 256) v -= 256;
-        if (v < -127 || v > 0) return 0;
-        *out = v;
-        return 1;
-    }
-    return 0;
-}
-
-static int lease_clients(void) {
-    char raw[4096], line[256];
-    int n = 0;
-    if (run_read("network/dnsmasq.leases", raw, sizeof raw) < 0) return 0;
-    for (const char *s = raw; s && *s; s = strchr(s, '\n') ? strchr(s, '\n') + 1 : NULL) {
-        size_t l = strcspn(s, "\n");
-        if (l >= sizeof line) l = sizeof line - 1;
-        memcpy(line, s, l);
-        line[l] = 0;
-        unsigned long long expiry;
-        char mac[32] = "", ip[40] = "";
-        if (sscanf(line, "%llu %31s %39s", &expiry, mac, ip) == 3 && expiry && *mac) n++;
-    }
-    return n;
-}
-
-static int arp_clients(const char *ifname) {
-    char p[TGC_PATH_MAX], text[4096], line[256];
-    int n = 0;
-    if (!*ifname || tgc_read(tgc_path(p, sizeof p, "/proc/net/arp"), text, sizeof text) < 0) return 0;
-    for (const char *s = text; s && *s; s = strchr(s, '\n') ? strchr(s, '\n') + 1 : NULL) {
-        size_t l = strcspn(s, "\n");
-        if (l >= sizeof line) l = sizeof line - 1;
-        memcpy(line, s, l);
-        line[l] = 0;
-        char ip[48], type[16], flags[16], mac[32], mask[16], dev[32];
-        if (sscanf(line, "%47s %15s %15s %31s %15s %31s", ip, type, flags, mac, mask, dev) == 6 &&
-            !strcmp(dev, ifname) && (strtoul(flags, NULL, 16) & 2))
-            n++;
-    }
-    return n;
-}
-
-static void wifi_status(status_t *s) {
-    char p[TGC_PATH_MAX], text[1024] = "", state[16] = "", mode[16] = "", ssid[64] = "", addr[48] = "";
-    char pid[24] = "", band[24] = "", ifname[24] = "";
-    snprintf(p, sizeof p, "%s/%s", TG_NETWORK_MOD, TG_NETWORK_STATE_FILE);
-    if (run_read(p, text, sizeof text)) {
-        state_value(text, "state", state, sizeof state);
-        state_value(text, "mode", mode, sizeof mode);
-        state_value(text, "ssid", ssid, sizeof ssid);
-        state_value(text, "address", addr, sizeof addr);
-        state_value(text, "pid", pid, sizeof pid);
-        state_value(text, "band", band, sizeof band);
-        state_value(text, "interface", ifname, sizeof ifname);
-    }
-    if (!pid_alive(atol(pid))) state[0] = 0;
-    int ap = !strcmp(mode, "ap");
-    s->detail[0] = s->shot[0] = s->shortv[0] = 0;
-    s->bars = s->ap = s->failed = 0;
-    s->viewers = -1;
-    s->fps = s->kbit = 0;
-    s->ap = ap;
-    if (!strcmp(state, "up")) {
-        int rssi = 0, have = !ap && proc_rssi(ifname, &rssi), clients = 0;
-        if (ap) {
-            int arp = arp_clients(ifname), lease = lease_clients();
-            clients = arp > lease ? arp : lease;
-        }
-        if (have) s->bars = rssi >= -55 ? 4 : rssi >= -65 ? 3 : rssi >= -75 ? 2 : 1;
-        size_t dl = 0;
-        dl += (size_t)snprintf(s->detail + dl, sizeof s->detail - dl, "%s", *addr ? addr : "no address yet");
-        if (ap) {
-            snprintf(s->value, TXT, "%s", ssid);
-            snprintf(s->detail + dl, sizeof s->detail - dl, "  ·  %d device%s", clients, clients == 1 ? "" : "s");
-            snprintf(s->shortv, sizeof s->shortv, "Hotspot");
-            snprintf(s->shot, sizeof s->shot, "AP");
-        } else {
-            snprintf(s->value, TXT, "Joined %s", ssid);
-            if (have) snprintf(s->detail + dl, sizeof s->detail - dl, "  ·  %d dBm", rssi);
-            snprintf(s->shortv, sizeof s->shortv, "Joined");
-            snprintf(s->shot, sizeof s->shot, "JOIN");
-        }
-        s->dot = TG_UI_DOT_GREEN;
-        return;
-    }
-    if (!strcmp(state, "starting") || !strcmp(state, "stopping")) {
-        int starting = state[2] == 'a';
-        snprintf(s->value, TXT, "%s", starting ? (ap ? "Starting hotspot…" : "Connecting…") : "Turning off…");
-        snprintf(s->shortv, sizeof s->shortv, "%s", starting ? "Starting" : "Stopping");
-        s->dot = TG_UI_DOT_AMBER;
-        return;
-    }
-    char cfg[16] = "off", fail[200];
-    tgc_cfg_get(TG_NETWORK_MOD, "mode", cfg, sizeof cfg);
-    snprintf(p, sizeof p, "%s/failure", TG_NETWORK_MOD);
-    if (strcmp(cfg, "off") && run_read(p, fail, sizeof fail)) {
-        fail[strcspn(fail, "\n")] = 0;
-        snprintf(s->value, TXT, "Failed");
-        snprintf(s->detail, TXT, "%s", fail);
-        snprintf(s->shortv, sizeof s->shortv, "Failed");
-        snprintf(s->shot, sizeof s->shot, "FAILED");
-        s->dot = TG_UI_DOT_RED;
-        s->failed = 1;
-        return;
-    }
-    snprintf(s->value, TXT, "Off");
-    snprintf(s->shortv, sizeof s->shortv, "Off");
-    if (!strcmp(cfg, "off")) snprintf(s->detail, TXT, "Mode is off");
-    else snprintf(s->detail, TXT, "Mode is %s", !strcmp(cfg, "ap") ? "hotspot" : "join");
-    s->dot = TG_UI_DOT_GREY;
-}
-
-static void cast_status(int on, status_t *s) {
-    char text[256], where[96] = "";
-    int v = -1, fps = 0, kbit = 0;
-    s->detail[0] = s->shot[0] = s->shortv[0] = 0;
-    s->bars = s->ap = s->failed = 0;
-    s->viewers = -1;
-    s->fps = s->kbit = 0;
-    if (on && run_read("screencast/viewers", text, sizeof text)) sscanf(text, "%d %d %d", &v, &fps, &kbit);
-    if (on && run_read("screencast/net", where, sizeof where)) where[strcspn(where, "\n")] = 0;
-    else where[0] = 0;
-    if (!on) {
-        snprintf(s->value, TXT, "Off");
-        snprintf(s->detail, TXT, "Switch it on to share the view");
-        snprintf(s->shortv, sizeof s->shortv, "Off");
-        s->dot = TG_UI_DOT_GREY;
-        return;
-    }
-    s->viewers = v;
-    s->fps = fps;
-    s->kbit = kbit;
-    if (v < 0) snprintf(s->value, TXT, "On");
-    else if (v > 0) snprintf(s->value, TXT, "%d watching", v);
-    else snprintf(s->value, TXT, "On, no viewers");
-    snprintf(s->shortv, sizeof s->shortv, "%s", v > 0 ? s->value : "On");
-    if (fps > 0) snprintf(s->detail, TXT, "%s%d fps  ·  %.1f Mbit/s", v > 0 ? "" : "waiting  ·  ", fps, kbit / 1000.0);
-    else if (v == 0) snprintf(s->detail, TXT, "Waiting for a viewer");
-    s->dot = v > 0 ? TG_UI_DOT_GREEN : TG_UI_DOT_BLUE;
-    snprintf(s->shot, sizeof s->shot, "%s", *where ? "LAN" : "USB");
-}
-
-#define MAX_CONN 6
-#define HOME_ROWS 2
-#define HOME_MODS 4
-
-typedef struct {
-    char addr[40], name[48], mac[20];
-    int hot, watching, fps;
-} conn_t;
-
-static conn_t g_conn[MAX_CONN];
-static int g_nconn;
-
-static int hex2(const char *s) {
-    int v = 0;
-    for (int i = 0; i < 2; i++) {
-        int c = s[i];
-        v = v * 16 + (c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c - 'A' + 10);
-    }
-    return v;
-}
-
-static int ipv4_of(const char *hex, char *out, size_t n) {
-    if (strlen(hex) != 8) return 0;
-    int a = hex2(hex + 6), b = hex2(hex + 4), c = hex2(hex + 2), d = hex2(hex);
-    snprintf(out, n, "%d.%d.%d.%d", a, b, c, d);
-    return 1;
-}
-
-static conn_t *conn_find(const char *addr) {
-    for (int i = 0; i < g_nconn; i++) if (!strcmp(g_conn[i].addr, addr)) return &g_conn[i];
+static home_t *home_find(const char *id) {
+    for (int i = 0; i < g_nhome; i++) if (!strcmp(g_home[i].id, id)) return &g_home[i];
     return NULL;
 }
 
-static void conn_add(const char *addr, const char *name, const char *mac) {
-    conn_t *c = conn_find(addr);
-    if (!c) {
-        if (g_nconn >= MAX_CONN) return;
-        c = &g_conn[g_nconn++];
-        snprintf(c->addr, sizeof c->addr, "%s", addr);
-    }
-    if (name && *name) snprintf(c->name, sizeof c->name, "%s", name);
-    if (mac && *mac) snprintf(c->mac, sizeof c->mac, "%s", mac);
+static home_t *home_add(const char *id, const char *label) {
+    home_t *h = home_find(id);
+    if (h || g_nhome >= MAX_MODS) return h;
+    h = &g_home[g_nhome++];
+    copy(h->id, id);
+    copy(h->label, label);
+    h->order = TG_HOME_ORDER;
+    return h;
 }
 
-static void hotspot_devices(void) {
-    char raw[4096], line[256];
-    if (run_read("network/dnsmasq.leases", raw, sizeof raw) < 0) return;
-    for (const char *s = raw; s && *s; s = strchr(s, '\n') ? strchr(s, '\n') + 1 : NULL) {
-        size_t l = strcspn(s, "\n");
-        if (l >= sizeof line) l = sizeof line - 1;
-        memcpy(line, s, l);
-        line[l] = 0;
-        unsigned long long expiry;
-        char mac[32] = "", ip[40] = "", name[48] = "";
-        if (sscanf(line, "%llu %31s %39s %47s", &expiry, mac, ip, name) < 3 || !expiry || strlen(mac) < 2) continue;
-        if (!strcmp(name, "*")) name[0] = 0;
-        conn_add(ip, name, mac);
-        conn_t *c = conn_find(ip);
-        if (c) c->hot = 1;
-    }
-}
-
-static int cast_port(const char *key, int dflt) {
-    char v[16];
-    if (tgc_cfg_get("screencast", key, v, sizeof v) < 0) return dflt;
-    int p = atoi(v);
-    return p > 0 && p < 65536 ? p : dflt;
-}
-
-static void cast_viewers(int cast_on, int fps) {
-    if (!cast_on) return;
-    int ports[3], np = 0;
-    ports[np++] = cast_port("port", 47800);
-    ports[np++] = cast_port("http_port", 47802);
-    ports[np++] = cast_port("https_port", 47803);
-    static char raw[8192];
-    char path[TGC_PATH_MAX];
-    if (tgc_read(tgc_path(path, sizeof path, "/proc/net/tcp"), raw, sizeof raw) < 0) return;
-    for (const char *s = raw; s && *s; s = strchr(s, '\n') ? strchr(s, '\n') + 1 : NULL) {
-        unsigned sl;
-        char local[64] = "", rem[64] = "", st[8] = "";
-        if (sscanf(s, " %u: %63s %63s %7s", &sl, local, rem, st) != 4 || strcmp(st, "01")) continue;
-        char *lp = strchr(local, ':'), *rp = strchr(rem, ':');
-        if (!lp || !rp) continue;
-        int port = (int)strtol(lp + 1, NULL, 16), want = 0;
-        for (int i = 0; i < np; i++) want |= port == ports[i];
-        if (!want) continue;
-        *rp = 0;
-        char addr[40];
-        if (!ipv4_of(rem, addr, sizeof addr) || !strcmp(addr, "0.0.0.0") || !strncmp(addr, "127.", 4)) continue;
-        conn_t *c = conn_find(addr);
-        if (!c) {
-            conn_add(addr, NULL, NULL);
-            c = conn_find(addr);
+/* the mods with a home first, in their order, then every other mod with an entry or settings */
+static void home_load(void) {
+    for (int i = 0; i < g_napps; i++) home_add(g_apps[i].mod, g_apps[i].label);
+    for (int i = 0; i < g_nmods; i++) home_add(g_mods[i].id, g_mods[i].name);
+    for (int i = 1; i < g_nhome; i++)
+        for (int j = i; j > 0 && g_home[j - 1].order > g_home[j].order; j--) {
+            home_t t = g_home[j];
+            g_home[j] = g_home[j - 1];
+            g_home[j - 1] = t;
         }
-        if (!c) continue;
-        c->watching = 1;
-        c->fps = fps;
+}
+
+static void home_refresh(void) {
+    for (int i = 0; i < g_nhome; i++) {
+        home_t *h = &g_home[i];
+        char rel[2 * TXT + 2], text[TG_HOME_STATUS_MAX], stat[512], sp[48];
+        h->live = 0;
+        snprintf(rel, sizeof rel, "%s/%s", strncmp(h->id, "core.", 5) ? h->id : h->id + 5, h->status);
+        if (!h->declared || !run_read(rel, text, sizeof text)) continue;
+        tg_status_parse(text, &h->st);
+        snprintf(sp, sizeof sp, "/proc/%ld/stat", h->st.pid);
+        h->live = tg_status_alive(&h->st, h->st.pid > 1 && tgc_read(sp, stat, sizeof stat) >= 0 ? stat : NULL);
     }
 }
 
-static void home_conns(int cast_on, int fps) {
+static int home_icon(const home_t *h) {
+    int icon = tg_ui_icon_named(h->live && *h->st.glyph ? h->st.glyph : h->glyph);
+    return icon ? icon : TG_ICON_SETTINGS;
+}
+
+static void source_add(const char *label, const char *mod, const char *file) {
+    if (g_nsources >= TG_HOME_SOURCES) return;
+    source_t *s = &g_sources[g_nsources++];
+    char rel[2 * TXT + 2];
+    snprintf(s->label, sizeof s->label, "%s", label);
+    snprintf(rel, sizeof rel, "%s/%s", mod, file);
+    tgc_join(s->path, sizeof s->path, TG_PATH_RUN, rel);
+}
+
+#define HOME_DEVICES (TG_HOME_PEERS * 2)
+
+typedef struct {
+    char addr[48], name[48], what[48];
+    int device, viewer;
+} conn_t;
+
+static conn_t g_conn[HOME_DEVICES];
+static int g_nconn;
+
+/* every live status's devices and viewers, one row per address */
+static void home_conns(void) {
     g_nconn = 0;
-    hotspot_devices();
-    cast_viewers(cast_on, fps);
+    for (int i = 0; i < g_nhome; i++) {
+        if (!g_home[i].live) continue;
+        for (int k = 0; k < g_home[i].st.npeer; k++) {
+            const tg_status_peer *p = &g_home[i].st.peer[k];
+            conn_t *c = NULL;
+            for (int j = 0; j < g_nconn && !c; j++) if (!strcmp(g_conn[j].addr, p->addr)) c = &g_conn[j];
+            if (!c) {
+                if (g_nconn >= HOME_DEVICES) continue;
+                c = &g_conn[g_nconn++];
+                memset(c, 0, sizeof *c);
+                snprintf(c->addr, sizeof c->addr, "%s", p->addr);
+            }
+            if (p->viewer) {
+                c->viewer = 1;
+                snprintf(c->what, sizeof c->what, "%s", p->name);
+            } else {
+                c->device = 1;
+                if (*p->name) snprintf(c->name, sizeof c->name, "%s", p->name);
+            }
+        }
+    }
 }
 
 static void uptime_text(char *out, size_t n) {
@@ -420,106 +251,6 @@ static void storage_text(char *out, size_t n) {
     if (statvfs(tgc_path(p, sizeof p, TG_PATH_DATA_ROOT), &v) < 0 || !v.f_blocks) return;
     unsigned long long used = v.f_blocks - v.f_bfree;
     snprintf(out, n, "data %llu%% used", used * 100 / v.f_blocks);
-}
-
-static const char *const WIFI_MODES[] = { "off", "join", "ap" };
-
-static const char *wifi_mode_name(const char *mode) {
-    return !strcmp(mode, "ap") ? "Hotspot" : !strcmp(mode, "join") ? "Join a network" : "Off";
-}
-
-static void wifi_mode(char *out, size_t n) {
-    if (tgc_cfg_get(TG_NETWORK_MOD, "mode", out, (int)n) < 0 || !*out) snprintf(out, n, "off");
-}
-
-static int wifi_mode_index(const char *mode) {
-    for (int i = 0; i < 3; i++) if (!strcmp(WIFI_MODES[i], mode)) return i;
-    return 0;
-}
-
-static int wifi_link_up(void) {
-    char p[TGC_PATH_MAX], b[1024], v[24], st[16] = "";
-    snprintf(p, sizeof p, "%s/%s", TG_NETWORK_MOD, TG_NETWORK_STATE_FILE);
-    if (!run_read(p, b, sizeof b)) return 0;
-    state_value(b, "state", st, sizeof st);
-    return !strcmp(st, "up") && pid_alive(state_value(b, "pid", v, sizeof v) ? atol(v) : 0);
-}
-
-static const char *net_bin(void) {
-    static char p[TGC_PATH_MAX];
-    for (int i = 0; i < g_napps; i++)
-        if (!strcmp(g_apps[i].mod, TG_NETWORK_MOD) && g_apps[i].kind == APP_APP) {
-            tgc_join(p, sizeof p, TG_PATH_CURRENT, g_apps[i].run);
-            return p;
-        }
-    return NULL;
-}
-
-/* the network mod's own environment: ours says TG_CONFIG_FILE=core.settings.conf and
- * run/settings, which `network up` would read as mode off (mods/network/README.md) */
-static char **net_env(void) {
-    static char mod[] = "TG_MOD_ID=" TG_NETWORK_MOD;
-    static char run[300], cfg[300];
-    snprintf(run, sizeof run, "TG_RUN_DIR=%s/" TG_NETWORK_MOD, TG_PATH_RUN);
-    snprintf(cfg, sizeof cfg, "TG_CONFIG_FILE=%s/" TG_NETWORK_MOD ".conf", TG_PATH_CONFIG);
-    extern char **environ;
-    int n = 0;
-    while (environ[n]) n++;
-    char **env = calloc((size_t)n + 4, sizeof *env);
-    if (!env) return NULL;
-    int k = 0;
-    for (int i = 0; i < n; i++)
-        if (strncmp(environ[i], "TG_MOD_ID=", 10) && strncmp(environ[i], "TG_RUN_DIR=", 11) &&
-            strncmp(environ[i], "TG_CONFIG_FILE=", 15))
-            env[k++] = environ[i];
-    env[k++] = mod;
-    env[k++] = run;
-    env[k++] = cfg;
-    return env;
-}
-
-static void net_cmd(const char *arg) {
-    const char *bin = net_bin();
-    if (!bin) return;
-    char **env = net_env();
-    if (!env) return;
-    pid_t pid = fork();
-    if (pid < 0) { free(env); return; }
-    if (pid == 0) {
-        for (int fd = 3; fd < 64; fd++) close(fd);
-        int nul = open("/dev/null", O_RDWR);
-        if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); }
-        execle(bin, "network", arg, (char *)NULL, env);
-        _exit(127);
-    }
-    int st = 0;
-    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
-    free(env);
-}
-
-static void wifi_mode_cycle(tg_ui *ui, int dir) {
-    char cur[16], next[16];
-    wifi_mode(cur, sizeof cur);
-    int i = (wifi_mode_index(cur) + dir + 3) % 3;
-    snprintf(next, sizeof next, "%s", WIFI_MODES[i]);
-    const char *key = "mode";
-    if (tgc_cfg_set(TG_NETWORK_MOD, 1, &key, (const char *[]){ next }, NULL, NULL, 0) < 0) {
-        tgc_log('E', "settings", "cannot save the Wi-Fi mode: %s", strerror(errno));
-        return;
-    }
-    int up = wifi_link_up();
-    if (up) {
-        tg_ui_message(ui, strf("Wi-Fi: %s…", wifi_mode_name(next)), "Switching the link");
-        tg_ui_present(ui);
-        net_cmd("down");
-    }
-    if (i != 0) {
-        if (!up) {
-            tg_ui_message(ui, strf("Wi-Fi: %s…", wifi_mode_name(next)), "Bringing the link up");
-            tg_ui_present(ui);
-        }
-        net_cmd("up");
-    }
 }
 
 static void load_apps(void) {
@@ -574,12 +305,30 @@ static int load_schema(void) {
     for (char *line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
         char *t[8];
         int n = split(line, '\t', t, 8);
+        home_t *h = n >= 2 ? home_find(t[1]) : NULL;
         if (!strcmp(t[0], "live") && m && n >= 3 && !strcmp(t[1], m->id)) {
             for (int i = 0; i < m->nf; i++) if (!strcmp(m->f[i].key, t[2])) m->f[i].live = 1;
         } else if (!strcmp(t[0], "mod") && n >= 3 && g_nmods < MAX_MODS) {
             m = &g_mods[g_nmods++];
             copy(m->id, t[1]);
             copy(m->name, t[2]);
+        } else if (!strcmp(t[0], "home") && n >= 8 && (h = home_add(t[1], t[5]))) {
+            h->declared = 1;
+            h->order = atoi(t[2]);
+            snprintf(h->glyph, sizeof h->glyph, "%s", t[3]);
+            copy(h->status, t[4]);
+            copy(h->label, t[5]);
+            copy(h->idle, t[6]);
+            copy(h->hint, t[7]);
+        } else if (!strcmp(t[0], "card") && h) {
+            h->card = 1;
+        } else if (!strcmp(t[0], "footer") && h && n >= 3) {
+            snprintf(h->footer, sizeof h->footer, "%s", t[2]);
+        } else if (!strcmp(t[0], "cycle") && h && n >= 3) {
+            snprintf(h->cycle, sizeof h->cycle, "%s", t[2]);
+            if (n >= 4) copy(h->cycle_entry, t[3]);
+        } else if (!strcmp(t[0], "log") && h && n >= 4) {
+            source_add(t[2], h->id, t[3]);
         } else if (m && n >= 5 && !strcmp(t[1], m->id) && m->nf < MAX_FIELDS &&
                    (!strcmp(t[0], "bool") || !strcmp(t[0], "enum") || !strcmp(t[0], "int"))) {
             field_t *f = &m->f[m->nf++];
@@ -660,32 +409,22 @@ static int request(const char *dir, const char *file, const char *what) {
     return 1;
 }
 
-static void launch(const app_t *a) {
+static void launch_id(const char *id) {
     char p[TGC_PATH_MAX], line[TXT + 2];
     tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_LAUNCH_REQ);
-    int len = snprintf(line, sizeof line, "%s\n", a->id);
+    int len = snprintf(line, sizeof line, "%s\n", id);
     if (tgc_write_atomic(p, line, (size_t)len, 0644) < 0)
-        tgc_log('E', "settings", "cannot request %s: %s", a->id, strerror(errno));
+        tgc_log('E', "settings", "cannot request %s: %s", id, strerror(errno));
 }
 
 static void toggle_app(app_t *a) {
     a->want = !(a->want >= 0 ? a->want : toggle_on(a));
     a->until = tgc_mono_ms() + WANT_MS;
-    launch(a);
-}
-
-static int have_mod(const char *id) {
-    for (int i = 0; i < g_napps; i++) if (!strcmp(g_apps[i].mod, id)) return 1;
-    return 0;
-}
-
-static int net_page_app(void) {
-    for (int i = 0; i < g_napps; i++) if (!strcmp(g_apps[i].mod, TG_NETWORK_MOD) && g_apps[i].kind == APP_APP) return i;
-    return -1;
+    launch_id(a->id);
 }
 
 enum { TAB_HOME, TAB_APPS, TAB_MODS, TAB_LOGS, TAB_SYSTEM, NTABS };
-enum { R_NONE = -1, R_APP, R_MOD, R_ACT, R_FIELD, R_APPLY, R_SRC, R_LVL, R_MODF, R_WMODE, R_NET, R_ERR };
+enum { R_NONE = -1, R_APP, R_MOD, R_ACT, R_FIELD, R_APPLY, R_SRC, R_LVL, R_MODF, R_HOME, R_ERR };
 
 typedef struct { tg_ui_item it[MAX_ROWS]; int what[MAX_ROWS]; int idx[MAX_ROWS]; int n; } frame_t;
 
@@ -731,133 +470,101 @@ static int mod_of(const char *id) {
     return -1;
 }
 
-static int serving_pc(void) {
-    char b[24] = "";
-    if (run_read("pcdisplay/ready", b, sizeof b) < 0) return 0;
-    return pid_alive(atol(b));
+/* the first two values, with their labels on the Settings list, bare on a Home row */
+static void mod_preview(const modset_t *m, int labels, char *out, size_t n) {
+    out[0] = 0;
+    for (int i = 0; i < m->nf && i < 2; i++) {
+        const field_t *f = &m->f[i];
+        char v[TXT];
+        if (!strcmp(f->type, "bool")) snprintf(v, sizeof v, "%s", f->value[0] == '1' ? "on" : "off");
+        else if (!strcmp(f->type, "int"))
+            snprintf(v, sizeof v, "%s%s%s", f->value, *f->unit && strcmp(f->unit, "%") ? " " : "", f->unit);
+        else snprintf(v, sizeof v, "%s", f->value);
+        size_t l = strlen(out);
+        snprintf(out + l, n - l, "%s%s%s%s", *out ? "  ·  " : "", labels ? f->label : "", labels ? " " : "", v);
+    }
 }
 
-static int mod_icon(const char *id) {
-    if (!strcmp(id, "background")) return TG_ICON_PICTURE;
-    if (!strcmp(id, "screencast")) return TG_ICON_CAST;
-    if (!strcmp(id, "pcdisplay")) return TG_ICON_DISPLAY;
-    return TG_ICON_SETTINGS;
+static field_t *cycle_field(const home_t *h) {
+    int m = *h->cycle ? mod_of(h->id) : -1;
+    for (int i = 0; m >= 0 && i < g_mods[m].nf; i++)
+        if (!strcmp(g_mods[m].f[i].key, h->cycle) && g_mods[m].f[i].nopt) return &g_mods[m].f[i];
+    return NULL;
 }
 
-static const char *wifi_reading(const status_t *wifi) {
-    if (*wifi->detail) return strf("%s  ·  %s", wifi->value, wifi->detail);
-    return strf("%s", wifi->value);
+/* what a Home row says: a switch on its way, the mod's live status, its idle text, or what its entries
+ * and settings offer */
+static const char *home_value(const home_t *h, const app_t *toggle, const app_t *app, int m) {
+    if (toggle && toggle->want >= 0) return toggle->want ? "Starting…" : "Stopping…";
+    if (h->live) return *h->st.detail ? strf("%s  ·  %s", h->st.value, h->st.detail) : strf("%s", h->st.value);
+    if (toggle && toggle_on(toggle)) return "On";
+    if (*h->idle) return *h->hint ? strf("%s  ·  %s", h->idle, h->hint) : h->idle;
+    if (toggle) return "Off";
+    if (app) return *app->subtitle ? app->subtitle : "Open";
+    if (m >= 0) {
+        char preview[160];
+        mod_preview(&g_mods[m], 0, preview, sizeof preview);
+        if (*preview) return strf("%s", preview);
+    }
+    return "Settings";
 }
 
-static const char *cast_reading(const status_t *cast, int on) {
-    if (!on) return "Off  ·  switch it on to share the view";
-    if (cast->viewers > 0 && cast->fps > 0)
-        return strf("%s  ·  %d fps  ·  %.1f Mbit/s", cast->value, cast->fps, cast->kbit / 1000.0);
-    if (cast->viewers == 0) return strf("%s  ·  waiting for a viewer", cast->value);
-    return strf("%s", cast->value);
-}
-
-static void build_home(frame_t *f, const status_t *wifi, const status_t *cast, int show_wifi, int show_cast,
-                       int cast_on) {
-    char done[MAX_APPS + MAX_MODS][TXT];
-    int ndone = 0, hidden = 0;
-
-    if (show_wifi)
-        add(f, R_NONE, 0, (tg_ui_item){ .label = "Wi-Fi", .value = wifi->value, .detail = wifi->detail,
-                                       .kind = TG_ITEM_HERO, .dot = wifi->dot,
-                                       .tag = *wifi->shot ? wifi->shot : NULL,
-                                       .icon = wifi->failed ? TG_ICON_FAULT : wifi->ap ? TG_ICON_ROUTER : TG_ICON_SIGNAL,
-                                       .level = wifi->bars ? wifi->bars : 1 });
-    if (show_cast)
-        add(f, R_NONE, 0, (tg_ui_item){ .label = "Screen Cast", .value = cast->value, .detail = cast->detail,
-                                       .kind = TG_ITEM_HERO, .dot = cast->dot,
-                                       .tag = *cast->shot ? cast->shot : NULL,
-                                       .icon = TG_ICON_CAST, .level = cast->viewers > 0 });
+static void build_home(frame_t *f) {
+    int cards = 0;
+    for (int i = 0; i < g_nhome && cards < TG_HOME_CARDS; i++) {
+        const home_t *h = &g_home[i];
+        if (!h->card) continue;
+        cards++;
+        add(f, R_NONE, 0, (tg_ui_item){ .label = h->label, .kind = TG_ITEM_HERO, .icon = home_icon(h),
+                                       .value = h->live ? h->st.value : h->idle,
+                                       .detail = h->live ? h->st.detail : h->hint,
+                                       .dot = TONE_DOT[h->live ? h->st.tone : TG_TONE_GREY],
+                                       .tag = h->live && *h->st.tag ? h->st.tag : NULL,
+                                       .level = h->live ? h->st.level : 0 });
+    }
 
     add(f, R_NONE, 0, (tg_ui_item){ .label = "MODS", .kind = TG_ITEM_HEADER });
-    int np = net_page_app(), mn = mod_of(TG_NETWORK_MOD);
-    if (np >= 0 || mn >= 0 || show_wifi) {
-        g_home_seed = f->n;
-        add(f, np >= 0 ? R_NET : mn >= 0 ? R_WMODE : R_NONE, np >= 0 ? np : mn,
-            (tg_ui_item){ .label = "Wi-Fi", .value = wifi_reading(wifi), .kind = TG_ITEM_LIVE, .dot = wifi->dot,
-                          .icon = wifi->failed ? TG_ICON_FAULT : wifi->ap ? TG_ICON_ROUTER : TG_ICON_SIGNAL,
-                          .level = wifi->bars, .sw = -1, .keys = "OK  open   ·   ‹ ›  mode" });
-        copy(done[ndone++], TG_NETWORK_MOD);
+    g_home_seed = f->n;
+    for (int i = 0; i < g_nhome && i < TG_HOME_MODS; i++) {
+        const home_t *h = &g_home[i];
+        int t = app_of(h->id, APP_TOGGLE), a = app_of(h->id, APP_APP), m = mod_of(h->id);
+        app_t *toggle = t >= 0 ? &g_apps[t] : NULL;
+        const field_t *cy = cycle_field(h);
+        add(f, R_HOME, i, (tg_ui_item){
+            .label = h->label, .kind = TG_ITEM_LIVE, .icon = home_icon(h), .level = h->live ? h->st.level : 0,
+            .value = home_value(h, toggle, a >= 0 ? &g_apps[a] : NULL, m),
+            .dot = toggle && toggle->want >= 0 ? TG_UI_DOT_AMBER : h->live ? TONE_DOT[h->st.tone] : *h->idle ? TG_UI_DOT_GREY : 0,
+            .sw = toggle ? (toggle->want >= 0 ? toggle->want : toggle_on(toggle)) : -1,
+            .keys = cy ? strf("OK  open   ·   ‹ ›  %s", cy->label) : NULL });
     }
-    int sa = app_of("screencast", APP_TOGGLE), sc = mod_of("screencast");
-    if (have_mod("screencast") || sc >= 0) {
-        int on = sa >= 0 ? (g_apps[sa].want >= 0 ? g_apps[sa].want : toggle_on(&g_apps[sa])) : cast_on;
-        add(f, sa >= 0 ? R_APP : sc >= 0 ? R_MOD : R_NONE, sa >= 0 ? sa : sc,
-            (tg_ui_item){ .label = "Screen Cast", .value = cast_reading(cast, on), .kind = TG_ITEM_LIVE,
-                          .dot = cast->dot, .icon = TG_ICON_CAST, .sw = sa >= 0 ? on : -1,
-                          .level = cast->viewers > 0 });
-        copy(done[ndone++], "screencast");
-    }
-    int pa = app_of("pcdisplay", -1);
-    if (pa >= 0) {
-        int on = serving_pc();
-        add(f, R_APP, pa, (tg_ui_item){ .label = "PC Display", .kind = TG_ITEM_LIVE, .sw = -1,
-                                       .value = on ? "Serving a PC over USB" : "Idle  ·  connect over USB",
-                                       .dot = on ? TG_UI_DOT_GREEN : TG_UI_DOT_GREY, .icon = TG_ICON_DISPLAY });
-        copy(done[ndone++], "pcdisplay");
-    }
-    for (int i = 0; i < g_napps; i++) {
-        app_t *a = &g_apps[i];
-        int seen = 0;
-        for (int j = 0; j < ndone; j++) seen |= !strcmp(done[j], a->mod);
-        if (seen) continue;
-        int toggle = a->kind == APP_TOGGLE;
-        int on = toggle ? (a->want >= 0 ? a->want : toggle_on(a)) : 0;
-        if (ndone < HOME_MODS)
-            add(f, R_APP, i, (tg_ui_item){ .label = a->label, .kind = TG_ITEM_LIVE, .sw = toggle ? on : -1,
-                                          .value = toggle ? (a->want >= 0 ? (a->want ? "Starting…" : "Stopping…")
-                                                                         : on ? "On" : "Off")
-                                                          : *a->subtitle ? a->subtitle : "Open",
-                                          .dot = a->want >= 0 ? TG_UI_DOT_AMBER : 0,
-                                          .icon = mod_icon(a->mod) });
-        else hidden++;
-        copy(done[ndone++], a->mod);
-    }
-    for (int i = 0; i < g_nmods; i++) {
-        int seen = 0;
-        for (int j = 0; j < ndone; j++) seen |= !strcmp(done[j], g_mods[i].id);
-        if (seen) continue;
-        char preview[160];
-        mod_values(&g_mods[i], preview, sizeof preview);
-        if (ndone < HOME_MODS)
-            add(f, R_MOD, i, (tg_ui_item){ .label = g_mods[i].name, .kind = TG_ITEM_LIVE, .sw = -1,
-                                          .value = *preview ? strf("%s", preview) : "Settings",
-                                          .icon = mod_icon(g_mods[i].id) });
-        else hidden++;
-        copy(done[ndone++], g_mods[i].id);
-    }
-    if (hidden)
-        add(f, R_NONE, 0, (tg_ui_item){ .label = strf("%d more mod%s in Settings", hidden, hidden == 1 ? "" : "s"),
+    if (g_nhome > TG_HOME_MODS) {
+        int more = g_nhome - TG_HOME_MODS;
+        add(f, R_NONE, 0, (tg_ui_item){ .label = strf("%d more mod%s in Settings", more, more == 1 ? "" : "s"),
                                        .kind = TG_ITEM_NOTE });
-    if (!ndone)
+    }
+    if (!g_nhome)
         add(f, R_NONE, 0, (tg_ui_item){ .label = "No mods yet", .detail = "Install mods to see them here",
                                        .kind = TG_ITEM_TEXT });
 
-    home_conns(cast_on, cast->fps);
-    int hot = 0, watching = 0;
+    home_conns();
+    int devices = 0, watching = 0;
     for (int i = 0; i < g_nconn; i++) {
-        hot += g_conn[i].hot;
-        watching += g_conn[i].watching;
+        devices += g_conn[i].device;
+        watching += g_conn[i].viewer;
     }
-    add(f, R_NONE, 0, (tg_ui_item){ .label = strf("DEVICES & VIEWERS  ·  %d device%s  ·  %d watching%s", hot,
-                                                  hot == 1 ? "" : "s", watching,
-                                                  g_nconn > HOME_ROWS ? strf("  ·  +%d more", g_nconn - HOME_ROWS) : ""),
+    add(f, R_NONE, 0, (tg_ui_item){ .label = strf("DEVICES & VIEWERS  ·  %d device%s  ·  %d watching%s", devices,
+                                                  devices == 1 ? "" : "s", watching,
+                                                  g_nconn > TG_HOME_DEVICES ? strf("  ·  +%d more", g_nconn - TG_HOME_DEVICES) : ""),
                                    .kind = TG_ITEM_HEADER });
     if (!g_nconn)
         add(f, R_NONE, 0, (tg_ui_item){ .label = "Nothing connected yet", .kind = TG_ITEM_NOTE });
-    for (int i = 0; i < g_nconn && i < HOME_ROWS; i++) {
+    for (int i = 0; i < g_nconn && i < TG_HOME_DEVICES; i++) {
         conn_t *c = &g_conn[i];
-        const char *name = *c->name ? c->name : *c->mac ? c->mac : c->watching ? "a PC or phone" : "a device";
-        add(f, R_NONE, 0, (tg_ui_item){ .label = c->addr, .value = name, .kind = TG_ITEM_ROW, .h = 36,
-                                       .icon = c->watching ? TG_ICON_CAST : TG_ICON_PERSON,
-                                       .dot = c->watching ? TG_UI_DOT_GREEN : TG_UI_DOT_BLUE,
-                                       .tag = c->watching ? (c->fps > 0 ? strf("%d fps", c->fps) : "watching")
-                                                          : c->hot ? "hotspot" : NULL });
+        add(f, R_NONE, 0, (tg_ui_item){ .label = c->addr, .kind = TG_ITEM_ROW, .h = 36,
+                                       .value = *c->name ? c->name : c->viewer ? "a PC or phone" : "a device",
+                                       .icon = c->viewer ? TG_ICON_CAST : TG_ICON_PERSON,
+                                       .dot = c->viewer ? TG_UI_DOT_GREEN : TG_UI_DOT_BLUE,
+                                       .tag = c->viewer ? (*c->what ? c->what : "watching") : NULL });
     }
     add(f, R_NONE, 0, (tg_ui_item){ .label = "RECENT ERRORS", .kind = TG_ITEM_HEADER });
     if (!g_nerr)
@@ -867,32 +574,22 @@ static void build_home(frame_t *f, const status_t *wifi, const status_t *cast, i
                                       .kind = TG_ITEM_ALERT, .pos = 2 });
 }
 
-static void mod_preview(const modset_t *m, char *out, size_t n) {
-    out[0] = 0;
-    for (int i = 0; i < m->nf && i < 2; i++) {
-        const field_t *f = &m->f[i];
-        char v[TXT];
-        if (!strcmp(f->type, "bool")) snprintf(v, sizeof v, "%s", f->value[0] == '1' ? "on" : "off");
-        else if (!strcmp(f->type, "int"))
-            snprintf(v, sizeof v, "%s%s%s", f->value, *f->unit && strcmp(f->unit, "%") ? " " : "", f->unit);
-        else snprintf(v, sizeof v, "%s", f->value);
-        size_t l = strlen(out);
-        snprintf(out + l, n - l, "%s%s %s", *out ? "  ·  " : "", f->label, v);
+/* Left/Right on a Home row with a cycle: the next option, saved at once, then the entry that applies it */
+static const char *home_cycle(const home_t *h, int dir) {
+    field_t *fd = cycle_field(h);
+    if (!fd) return NULL;
+    char v[TGC_CFG_VALUE];
+    if (tgc_cfg_get(h->id, fd->key, v, sizeof v) >= 0) copy(fd->value, v);
+    change(fd, dir);
+    const char *key = fd->key, *value = fd->value;
+    if (tgc_cfg_set(h->id, 1, &key, &value, NULL, NULL, 0) < 0) {
+        tgc_log('E', "settings", "cannot save %s %s: %s", h->id, fd->key, strerror(errno));
+        copy(fd->value, fd->orig);
+        return "Not saved";
     }
-}
-
-static void mod_values(const modset_t *m, char *out, size_t n) {
-    out[0] = 0;
-    for (int i = 0; i < m->nf && i < 2; i++) {
-        const field_t *f = &m->f[i];
-        char v[TXT];
-        if (!strcmp(f->type, "bool")) snprintf(v, sizeof v, "%s", f->value[0] == '1' ? "on" : "off");
-        else if (!strcmp(f->type, "int"))
-            snprintf(v, sizeof v, "%s%s%s", f->value, *f->unit && strcmp(f->unit, "%") ? " " : "", f->unit);
-        else snprintf(v, sizeof v, "%s", f->value);
-        size_t l = strlen(out);
-        snprintf(out + l, n - l, "%s%s", *out ? "  ·  " : "", v);
-    }
+    copy(fd->orig, fd->value);
+    if (*h->cycle_entry) launch_id(h->cycle_entry);
+    return strf("%s  %s", fd->label, fd->value);
 }
 
 static void build_apps(frame_t *f) {
@@ -929,7 +626,7 @@ static void build_mods(frame_t *f) {
         int live = 0, changed = 0;
         for (int j = 0; j < m->nf; j++) live += m->f[j].live != 0;
         for (int j = 0; j < m->nf; j++) changed += strcmp(m->f[j].value, m->f[j].orig) != 0;
-        mod_preview(m, preview, sizeof preview);
+        mod_preview(m, 1, preview, sizeof preview);
         add(f, R_MOD, i, (tg_ui_item){ .label = m->name, .detail = strf("%s", preview), .value = strf("%d", m->nf),
                                       .kind = TG_ITEM_SUBMENU, .tag = changed ? "edited" : live ? "live" : NULL });
     }
@@ -978,8 +675,6 @@ static void build_page(frame_t *f, modset_t *m, int *sel) {
     if (*sel < 0 || *sel >= f->n) *sel = 0;
 }
 
-static const char *const SOURCE_NAMES[] = { "Tinkerglass", "Network", "Bridge" };
-
 static char g_log_text[LOG_LINES][168];
 static char g_log_time[LOG_LINES][12];
 static int g_log_lvl[LOG_LINES];
@@ -993,75 +688,65 @@ static int log_line_app(const char *line) {
     return strlen(line) > 26 && line[4] == '-' && line[7] == '-' && line[10] == 'T' && line[24] == ' ';
 }
 
-static int log_guess_level(const char *s) {
-    if (strstr(s, "error") || strstr(s, "fail") || strstr(s, "refus") || strstr(s, "cannot")) return 2;
-    if (strstr(s, "warn") || strstr(s, "weak") || strstr(s, "stale") || strstr(s, "retry")) return 1;
-    return 0;
+/* a line of tinkerglass.log ("<time> <level> <component>[<pid>] <text>") or of a mod's own log
+ * ("[<number> ]<text>", its level guessed from the words) */
+static const char *log_parse(const char *l, int *lv, char time[12], char comp[32]) {
+    const char *msg = l;
+    time[0] = comp[0] = 0;
+    if (!log_line_app(l)) {
+        *lv = strstr(l, "error") || strstr(l, "fail") || strstr(l, "refus") || strstr(l, "cannot") ? 2
+            : strstr(l, "warn") || strstr(l, "weak") || strstr(l, "stale") || strstr(l, "retry") ? 1 : 0;
+        size_t digits = strspn(l, "0123456789");
+        return digits && l[digits] == ' ' ? l + digits + 1 : l;
+    }
+    memcpy(time, l + 11, 8);
+    time[8] = 0;
+    const char *t = l + 24;
+    while (*t == ' ') t++;
+    *lv = *t == 'E' ? 2 : *t == 'W' ? 1 : 0;
+    t++;
+    while (*t == ' ') t++;
+    const char *br = strchr(t, '[');
+    if (br) {
+        size_t cl = (size_t)(br - t);
+        if (cl >= 32) cl = 31;
+        memcpy(comp, t, cl);
+        comp[cl] = 0;
+        const char *e = strchr(br, ']');
+        if (e) msg = e + 1;
+        while (*msg == ' ') msg++;
+    }
+    return msg;
+}
+
+static int log_lines(int src, char *raw, size_t n, char **line, int max) {
+    if (src >= g_nsources || read_tail(g_sources[src].path, raw, n) <= 0) return 0;
+    int nl = 0;
+    char *save = NULL;
+    for (char *l = strtok_r(raw, "\n", &save); l && nl < max; l = strtok_r(NULL, "\n", &save)) line[nl++] = l;
+    return nl;
 }
 
 static void logs_load(void) {
     static char raw[32768];
-    char p[TGC_PATH_MAX];
-    source_path(g_src, p, sizeof p);
-    g_nlog = 0;
-    long len = read_tail(p, raw, sizeof raw);
-    if (len <= 0) return;
     char *line[512];
-    int nl = 0;
-    char *save = NULL;
-    for (char *l = strtok_r(raw, "\n", &save); l && nl < 512; l = strtok_r(NULL, "\n", &save)) line[nl++] = l;
+    int nl = log_lines(g_src, raw, sizeof raw, line, 512);
+    g_nlog = 0;
     g_ncomp = 0;
     for (int i = 0; i < nl && g_src == 0; i++) {
-        char comp[32] = "";
-        const char *l = line[i];
-        if (!log_line_app(l)) continue;
-        const char *st = l + 24;
-        while (*st == ' ') st++;
-        st++;
-        while (*st == ' ') st++;
-        const char *br = strchr(st, '[');
-        if (!br) continue;
-        size_t cl = (size_t)(br - st);
-        if (cl >= sizeof comp) cl = sizeof comp - 1;
-        memcpy(comp, st, cl);
-        comp[cl] = 0;
+        char time[12], comp[32];
+        int lv;
+        log_parse(line[i], &lv, time, comp);
         int seen = 0;
         for (int j = 0; j < g_ncomp; j++) seen |= !strcmp(g_log_comp[j], comp);
         if (!seen && *comp && g_ncomp < 24) snprintf(g_log_comp[g_ncomp++], 32, "%s", comp);
     }
     for (int i = nl - 1; i >= 0 && g_nlog < LOG_LINES; i--) {
-        const char *l = line[i];
-        if (!*l) continue;
-        char time[12] = "", comp[32] = "";
-        int lv = 0;
-        const char *msg = l;
-        if (log_line_app(l)) {
-            memcpy(time, l + 11, 8);
-            time[8] = 0;
-            const char *t = l + 24;
-            while (*t == ' ') t++;
-            lv = *t == 'E' ? 2 : *t == 'W' ? 1 : 0;
-            t++;
-            while (*t == ' ') t++;
-            const char *br = strchr(t, '[');
-            if (br) {
-                size_t cl = (size_t)(br - t);
-                if (cl >= sizeof comp) cl = sizeof comp - 1;
-                memcpy(comp, t, cl);
-                comp[cl] = 0;
-                const char *e = strchr(br, ']');
-                if (e) msg = e + 1;
-                while (*msg == ' ') msg++;
-            }
-        } else {
-            lv = log_guess_level(l);
-            if (g_src == 2) {
-                const char *sp = strchr(l, ' ');
-                if (sp) msg = sp + 1;
-            }
-        }
-        if (g_lvl == 1 && lv < 1) continue;
-        if (g_lvl == 2 && lv < 2) continue;
+        char time[12], comp[32];
+        int lv;
+        if (!*line[i]) continue;
+        const char *msg = log_parse(line[i], &lv, time, comp);
+        if (lv < g_lvl) continue;
         if (g_src == 0 && g_modf > 0 && strcmp(comp, g_log_comp[g_modf - 1])) continue;
         snprintf(g_log_text[g_nlog], sizeof g_log_text[0], "%s", msg);
         snprintf(g_log_time[g_nlog], sizeof g_log_time[0], "%s", time);
@@ -1073,13 +758,7 @@ static void logs_load(void) {
 
 static const char *const LEVEL_NAMES[] = { "All levels", "Warnings + errors", "Errors" };
 
-static void source_path(int src, char *p, size_t n) {
-    if (src == 0) tgc_join(p, n, TG_PATH_LOG, TG_FILE_LOG);
-    else if (src == 1) tgc_join(p, n, TG_PATH_RUN, TG_NETWORK_LOG_FILE);
-    else tgc_join(p, n, TG_PATH_RUN, TG_FILE_BRIDGE_LOG);
-}
-
-/* the dot on the Logs category and the two newest lines on Home: any error in the recent tail
+/* the dot on the Logs category and the newest lines on Home: any error in the recent tail
  * of every source, not only the source the Logs screen happens to show */
 static int tail_scan(void) {
     static char raw[32768];
@@ -1087,42 +766,14 @@ static int tail_scan(void) {
     int ne = 0;
     g_error_total = 0;
     g_nerr = 0;
-    for (int src = 0; src < 3; src++) {
-        char p[TGC_PATH_MAX];
-        source_path(src, p, sizeof p);
-        long len = read_tail(p, raw, sizeof raw);
-        if (len <= 0) continue;
+    for (int src = 0; src < g_nsources; src++) {
         char *line[512];
-        int nl = 0;
-        char *save = NULL;
-        for (char *l = strtok_r(raw, "\n", &save); l && nl < 512; l = strtok_r(NULL, "\n", &save)) line[nl++] = l;
+        int nl = log_lines(src, raw, sizeof raw, line, 512);
         for (int i = nl - 1; i >= 0; i--) {
-            const char *l = line[i];
-            if (!*l) continue;
+            char time[12], comp[32];
             int lv;
-            char comp[32] = "", time[12] = "";
-            const char *msg = l;
-            if (log_line_app(l)) {
-                memcpy(time, l + 11, 8);
-                time[8] = 0;
-                const char *t = l + 24;
-                while (*t == ' ') t++;
-                lv = *t == 'E' ? 2 : *t == 'W' ? 1 : 0;
-                t++;
-                while (*t == ' ') t++;
-                const char *br = strchr(t, '[');
-                if (br) {
-                    size_t cl = (size_t)(br - t);
-                    if (cl >= sizeof comp) cl = sizeof comp - 1;
-                    memcpy(comp, t, cl);
-                    comp[cl] = 0;
-                    const char *e2 = strchr(br, ']');
-                    if (e2) msg = e2 + 1;
-                    while (*msg == ' ') msg++;
-                }
-            } else {
-                lv = log_guess_level(l);
-            }
+            if (!*line[i]) continue;
+            const char *msg = log_parse(line[i], &lv, time, comp);
             if (lv != 2) continue;
             g_error_total++;
             if (ne >= 8) continue;
@@ -1138,7 +789,7 @@ static int tail_scan(void) {
             int nj = *e[j].time && (!*e[i].time || strcmp(e[j].time, e[i].time) > 0);
             if (nj) { struct err t = e[i]; e[i] = e[j]; e[j] = t; }
         }
-    for (int i = 0; i < ne && g_nerr < 2; i++) {
+    for (int i = 0; i < ne && g_nerr < TG_HOME_ERRORS; i++) {
         g_err_src[g_nerr] = e[i].src;
         snprintf(g_err_time[g_nerr], sizeof g_err_time[0], "%s", e[i].time);
         snprintf(g_err_text[g_nerr], sizeof g_err_text[0], "%s%s%s", e[i].comp,
@@ -1150,8 +801,8 @@ static int tail_scan(void) {
 
 static void build_logs(frame_t *f) {
     logs_load();
-    for (int i = 0; i < 3; i++)
-        add(f, R_SRC, i, (tg_ui_item){ .label = SOURCE_NAMES[i], .kind = TG_ITEM_SEGMENT,
+    for (int i = 0; i < g_nsources; i++)
+        add(f, R_SRC, i, (tg_ui_item){ .label = g_sources[i].label, .kind = TG_ITEM_SEGMENT,
                                        .value = i == g_src ? "1" : "0" });
     add(f, R_LVL, 0, (tg_ui_item){ .label = LEVEL_NAMES[g_lvl], .kind = TG_ITEM_FILTER });
     if (g_src == 0)
@@ -1168,7 +819,7 @@ static void build_logs(frame_t *f) {
 }
 
 static void log_filter_step(int what, int dir) {
-    if (what == R_SRC) g_src = (g_src + dir + 3) % 3;
+    if (what == R_SRC) g_src = (g_src + dir + g_nsources) % g_nsources;
     else if (what == R_LVL) g_lvl = (g_lvl + dir + 3) % 3;
     else if (what == R_MODF) g_modf = (g_modf + dir + g_ncomp + 1) % (g_ncomp + 1);
     logs_load();
@@ -1205,11 +856,22 @@ static void remember_save(int tab, int focus, const int sel[NTABS]) {
     tgc_write_str(p, strf("%d %d %d %d %d %d %d\n", tab, focus, sel[0], sel[1], sel[2], sel[3], sel[4]));
 }
 
+static void open_page(int m, int *page, int *psel, int *dirty) {
+    *page = m;
+    *psel = 0;
+    *dirty = 0;
+    load_values(&g_mods[m]);
+}
+
 int main(void) {
     tgc_log('I', "settings", "start");
+    snprintf(g_sources[0].label, sizeof g_sources[0].label, "Tinkerglass");
+    tgc_join(g_sources[0].path, sizeof g_sources[0].path, TG_PATH_LOG, TG_FILE_LOG);
+    g_nsources = 1;
     if (load_schema() < 0) tgc_log('W', "settings", "no settings file in the installed version");
     for (int i = 0; i < g_nmods; i++) load_values(&g_mods[i]);
     load_apps();
+    home_load();
     int open_app = -1;
 
     tg_ui *ui = tg_ui_open_popup("settings");
@@ -1225,9 +887,6 @@ int main(void) {
 
     for (;;) {
         g_strn = 0;
-        status_t wifi, cast;
-        int show_wifi = have_mod(TG_NETWORK_MOD) || mod_of(TG_NETWORK_MOD) >= 0;
-        int show_cast = have_mod("screencast") || mod_of("screencast") >= 0, cast_on = 0;
         pending = 0;
         for (int i = 0; i < g_napps; i++) {
             app_t *a = &g_apps[i];
@@ -1235,19 +894,21 @@ int main(void) {
             int on = toggle_on(a);
             if (a->want >= 0 && (on == a->want || tgc_mono_ms() > a->until)) a->want = -1;
             if (a->want >= 0) pending = 1;
-            if (!strcmp(a->mod, "screencast")) cast_on = a->want >= 0 ? a->want : on;
         }
-        wifi_status(&wifi);
-        cast_status(cast_on, &cast);
+        home_refresh();
         tail_scan();
 
         frame_t f = { 0 };
         tg_ui_tab tabs[NTABS];
         build_tabs(tabs);
-        tg_ui_line live[2];
+        tg_ui_line live[TG_HOME_FOOTER];
         int nlive = 0;
-        if (show_wifi) live[nlive++] = (tg_ui_line){ .label = "Wi-Fi", .value = wifi.shortv, .dot = wifi.dot };
-        if (show_cast) live[nlive++] = (tg_ui_line){ .label = "Cast", .value = cast.shortv, .dot = cast.dot };
+        for (int i = 0; i < g_nhome && nlive < TG_HOME_FOOTER; i++) {
+            const home_t *h = &g_home[i];
+            if (!*h->footer) continue;
+            live[nlive++] = (tg_ui_line){ .label = h->footer, .value = h->live ? h->st.shortv : h->idle,
+                                          .dot = TONE_DOT[h->live ? h->st.tone : TG_TONE_GREY] };
+        }
 
         tg_ui_head head = { 0 };
         int dim = 0;
@@ -1275,7 +936,7 @@ int main(void) {
                 char up[32], data[32];
                 uptime_text(up, sizeof up);
                 storage_text(data, sizeof data);
-                build_home(&f, &wifi, &cast, show_wifi, show_cast, cast_on);
+                build_home(&f);
                 head.title = "Home";
                 head.subtitle = "Mods, connections and the last errors";
                 head.status = *up && *data ? strf("%s  ·  %s", up, data) : *up ? up : *data ? data : NULL;
@@ -1388,9 +1049,7 @@ int main(void) {
             if (k == TG_UI_UP || k == TG_UI_DOWN) {
                 tab = (tab + (k == TG_UI_UP ? -1 : 1) + NTABS) % NTABS;
                 if (tab == TAB_LOGS) logs_load();
-            } else if (k == TG_UI_RIGHT || k == TG_UI_OK) {
-                focus = 1;
-            } else if (k == TG_UI_LEFT) {
+            } else if (k == TG_UI_RIGHT || k == TG_UI_OK || k == TG_UI_LEFT) {
                 focus = 1;
             } else if (k == TG_UI_BACK) break;
             continue;
@@ -1408,30 +1067,28 @@ int main(void) {
         }
         if (sel[tab] < 0 || sel[tab] >= f.n) continue;
         int what = f.what[sel[tab]], idx = f.idx[sel[tab]];
+        const home_t *h = what == R_HOME ? &g_home[idx] : NULL;
+        int toggle = h ? app_of(h->id, APP_TOGGLE) : what == R_APP && g_apps[idx].kind == APP_TOGGLE ? idx : -1;
         if (k == TG_UI_LEFT || k == TG_UI_RIGHT) {
             int dir = k == TG_UI_LEFT ? -1 : 1;
-            if (what == R_APP && g_apps[idx].kind == APP_TOGGLE) toggle_app(&g_apps[idx]);
-            else if (what == R_WMODE || what == R_NET) wifi_mode_cycle(ui, dir);
-            else if (what == R_SRC) { g_src = (g_src + dir + 3) % 3; logs_load(); }
-            else if (what == R_LVL) log_filter_step(what, dir);
-            else if (what == R_MODF) log_filter_step(what, dir);
+            if (h && cycle_field(h)) note = home_cycle(h, dir);
+            else if (toggle >= 0) toggle_app(&g_apps[toggle]);
+            else if (what == R_SRC || what == R_LVL || what == R_MODF) log_filter_step(what, dir);
             else if (k == TG_UI_LEFT) focus = 0;
             continue;
         }
         if (k != TG_UI_OK) continue;
-        if (what == R_APP) {
+        if (h) {
+            int a = app_of(h->id, APP_APP), act = app_of(h->id, APP_ACTION), m = mod_of(h->id);
+            if (a >= 0) { open_app = a; break; }
+            if (toggle >= 0) toggle_app(&g_apps[toggle]);
+            else if (act >= 0) launch_id(g_apps[act].id);
+            else if (m >= 0) open_page(m, &page, &psel, &dirty);
+        } else if (what == R_APP) {
             app_t *a = &g_apps[idx];
             if (a->kind == APP_APP) { open_app = idx; break; }
             if (a->kind == APP_TOGGLE) toggle_app(a);
-            else launch(a);
-        } else if (what == R_NET) {
-            open_app = idx;
-            break;
-        } else if (what == R_WMODE) {
-            page = idx;
-            psel = 0;
-            dirty = 0;
-            load_values(&g_mods[page]);
+            else launch_id(a->id);
         } else if (what == R_ERR) {
             tab = TAB_LOGS;
             focus = 1;
@@ -1441,10 +1098,7 @@ int main(void) {
             logs_load();
             sel[TAB_LOGS] = g_logs_first;
         } else if (what == R_MOD) {
-            page = idx;
-            psel = 0;
-            dirty = 0;
-            load_values(&g_mods[page]);
+            open_page(idx, &page, &psel, &dirty);
         } else if (what == R_SRC) {
             g_src = idx;
             logs_load();
@@ -1507,6 +1161,6 @@ int main(void) {
         tgc_write_str(p, "settings\n");
         tgc_log('I', "settings", "settings changed: reload requested");
     }
-    if (open_app >= 0) launch(&g_apps[open_app]);
+    if (open_app >= 0) launch_id(g_apps[open_app].id);
     return 0;
 }

@@ -45,5 +45,10 @@
     "https": { "type": "bool", "label": "Browser viewer over HTTPS", "default": true, "live": true, "help": "The same viewer on its own port with TLS, signed by a certificate authority the goggles make for themselves (open /ca on the viewer port to install it on a phone). Chrome and Edge decode with the phone's hardware only on an HTTPS page. Needs a private network address." },
     "https_port": { "type": "string", "label": "HTTPS port", "default": "47803", "live": true, "help": "TCP port of the HTTPS viewer, 1 to 65535." }
   },
+  "home": {
+    "order": 20, "glyph": "cast", "idle": "Off", "hint": "Switch it on to share the view", "card": true,
+    "footer": "Cast", "pills": ["cast"],
+    "logs": [{ "label": "Bridge", "file": "bridge.log" }]
+  },
   "web": { "panel": "web/Panel.svelte" }
 }
