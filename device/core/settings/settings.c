@@ -74,7 +74,7 @@ typedef struct {
     struct stat file;
     off_t start;
     int len, errors, nrecent;
-    log_line recent[TG_HOME_ERRORS];
+    log_line recent[TG_HOME_ERRORS], last;    /* last: the error furthest down the file (none: msg NULL) */
 } source_t;
 static source_t g_sources[TG_HOME_SOURCES];
 static int g_nsources;
@@ -515,7 +515,7 @@ static void build_home(frame_t *f) {
     for (int i = 0; i < g_nerr; i++) {
         const log_line *l = &g_errors[i];
         add(f, (tg_ui_item){ .kind = TG_ITEM_ALERT, .label = *l->comp ? strf("%s  ·  %s", l->comp, l->msg) : l->msg,
-                             .value = *l->stamp ? strf("%.8s", l->stamp + 11) : NULL });
+                             .value = *l->stamp ? strf("%.8s", l->stamp + 11) : g_sources[l->src].label });
     }
 }
 
@@ -624,6 +624,7 @@ static int refresh_source(int src) {
         s->len = 0;
     }
     s->errors = s->nrecent = 0;
+    s->last.msg = NULL;
     if (src == 0) g_ncomp = 0;
     for (char *p = s->tail; p < s->tail + s->len; p += strlen(p) + 1) {
         if (!*p) continue;
@@ -631,7 +632,8 @@ static int refresh_source(int src) {
         if (src == 0 && *l.comp && g_ncomp < MAX_COMPONENTS && !component_index(l.comp)) strcpy(g_comp[g_ncomp++], l.comp);
         if (l.level != 2) continue;
         s->errors++;
-        insert_error(s->recent, &s->nrecent, l);
+        s->last = l;
+        if (*l.stamp) insert_error(s->recent, &s->nrecent, l);
     }
     if (src == 0 && !component_index(g_filter)) g_filter[0] = 0;
     if (src == g_src) g_view_dirty = 1;
@@ -643,27 +645,47 @@ static int refresh_logs(void) {
     for (int i = 0; i < g_nsources; i++) changed |= refresh_source(i);
     if (!changed) return 0;
     g_error_total = g_nerr = 0;
+    /* Times order dated errors. A source without them (a mod's own log) gets its latest error a
+     * row of its own, after the dated ones but never pushed out by them; one row stays dated. */
+    log_line undated[TG_HOME_SOURCES];
+    int nundated = 0;
     for (int i = 0; i < g_nsources; i++) {
         const source_t *s = &g_sources[i];
         g_error_total += s->errors;
         for (int j = 0; j < s->nrecent; j++) insert_error(g_errors, &g_nerr, s->recent[j]);
+        if (s->last.msg && !*s->last.stamp) undated[nundated++] = s->last;
     }
+    int rows = TG_HOME_ERRORS - (g_nerr ? 1 : 0);
+    if (nundated > rows) nundated = rows;
+    if (g_nerr > TG_HOME_ERRORS - nundated) g_nerr = TG_HOME_ERRORS - nundated;
+    for (int i = 0; i < nundated; i++) g_errors[g_nerr++] = undated[i];
     return 1;
 }
 
+static line_id g_jump;   /* the Home error Logs keeps in view until its filters change */
+
+/* The newest LOG_LINES matching lines; with a jump target further back (an earlier clock), the
+ * LOG_LINES ending at it. */
 static void filter_lines(void) {
+    static log_line ring[LOG_LINES];
     const source_t *s = &g_sources[g_src];
     const char *end = s->tail + s->len;
+    int n = 0, found = 0;
     g_nlog = 0;
-    while (end > s->tail && g_nlog < LOG_LINES) {
+    while (end > s->tail && (g_nlog < LOG_LINES || (g_jump.ino && !found))) {
         while (end > s->tail && !end[-1]) end--;
         if (end == s->tail) break;
         const char *p = end;
         while (p > s->tail && p[-1]) p--;
         log_line l = parse_line(g_src, p);
-        if (l.level >= g_lvl && (!*g_filter || !strcmp(l.comp, g_filter))) g_log[g_nlog++] = l;
         end = p;
+        if (l.level < g_lvl || (*g_filter && strcmp(l.comp, g_filter))) continue;
+        if (g_nlog < LOG_LINES) g_log[g_nlog++] = l;
+        ring[n++ % LOG_LINES] = l;
+        found |= l.id.ino == g_jump.ino && l.id.offset == g_jump.offset;
     }
+    if (found && n > LOG_LINES)
+        for (int i = 0; i < LOG_LINES; i++) g_log[i] = ring[(n + i) % LOG_LINES];
     g_view_dirty = 0;
 }
 
@@ -867,6 +889,7 @@ static int logs_key(tg_ui *ui, console_t *c, int key, int row) {
         strcpy(g_filter, to ? opts[to] : "");
     } else return 0;
     g_view_dirty = 1;
+    g_jump.ino = 0;
     return 0;
 }
 
@@ -890,8 +913,10 @@ static int system_key(tg_ui *ui, console_t *c, int i) {
 static int handle_key(tg_ui *ui, console_t *c, const frame_t *f, int key) {
     if (key == TG_UI_EXIT) return 1;
     if (!c->content) {
+        int was = c->tab;
         if (key == TG_UI_UP && c->tab > 0) c->tab--;
         if (key == TG_UI_DOWN && c->tab + 1 < NTABS) c->tab++;
+        if (c->tab != was && g_jump.ino) { g_jump.ino = 0; g_view_dirty = 1; }
         if (key == TG_UI_RIGHT || key == TG_UI_OK) c->content = 1;
         return key == TG_UI_BACK;
     }
@@ -914,8 +939,8 @@ static int handle_key(tg_ui *ui, console_t *c, const frame_t *f, int key) {
     case TAB_HOME: {
         const log_line *l = &g_errors[*sel - f->first_line];
         c->tab = TAB_LOGS;
-        g_src = l->src; g_lvl = 2; g_filter[0] = 0; g_view_dirty = 1;
-        c->anchor[TAB_LOGS] = l->id;
+        g_src = l->src; g_filter[0] = 0; g_view_dirty = 1;   /* the level stays: every level shows errors */
+        c->anchor[TAB_LOGS] = g_jump = l->id;
         break;
     }
     case TAB_APPS:

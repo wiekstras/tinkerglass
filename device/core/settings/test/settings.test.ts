@@ -585,12 +585,43 @@ test("recent errors: the two newest across sources; OK opens Logs at that error"
     [["settings  ·  newest error", "05:30:05"], ["stream  ·  middle error", "05:30:04"]]);
   const jump = last(r, "RIGHT,OK");
   assert.equal(jump.title, "Logs");
-  assert.equal(of(jump, K.FILTER)[0].label, "Errors");
+  assert.equal(of(jump, K.FILTER)[0].label, "Warnings + errors", "the jump keeps the level");
   assert.deepEqual(of(jump, K.LOG).map((i) => i.label), ["settings: newest error", "menu: first error"]);
   assert.equal(jump.items.find((i) => i.sel)?.label, "settings: newest error");
   const second = last(r, "RIGHT,DOWN,OK");
   assert.deepEqual(of(second, K.SEGMENT).map((i) => i.value), ["0", "1"], "the mod's error opens its source");
   assert.equal(second.items.find((i) => i.sel)?.label, "stream: middle error");
+});
+
+test("a mod log's undated error keeps a Home row next to dated ones", () => {
+  const r = withMenu(radar, ...MODS);
+  writeFileSync(join(r, "data/vendor/tinkerglass/log/tinkerglass.log"),
+    "2026-12-06T05:30:02.000Z E menu[9] first error\n2026-12-06T05:30:05.000Z E settings[9] newest error\n");
+  writeFileSync(join(runDir(r, "radar"), "radar.log"), "1700000000 cannot reach the receiver\n");
+  const home = last(r, "BACK");
+  assert.deepEqual(of(home, K.ALERT).map((i) => [i.label, i.value]),
+    [["settings  ·  newest error", "05:30:05"], ["cannot reach the receiver", "Radar"]], "its source instead of a time");
+  const jump = last(r, "RIGHT,DOWN,OK");
+  assert.equal(jump.items.find((i) => i.sel)?.label, "cannot reach the receiver");
+  rmSync(join(r, "data/vendor/tinkerglass/log/tinkerglass.log"));
+  writeFileSync(join(runDir(r, "stream"), "bridge.log"), "1700000000 bridge failed\n");
+  assert.deepEqual(of(last(r, "BACK"), K.ALERT).map((i) => i.label), ["cannot reach the receiver", "bridge failed"],
+    "without dated errors, undated ones fill the rows");
+});
+
+test("OK on a Home error opens Logs at it, even behind more than a screen of newer lines", () => {
+  const r = withMenu();
+  const later = Array.from({ length: 70 }, (_, i) => `2026-12-06T05:00:${String(i % 60).padStart(2, "0")}.000Z E menu[9] later ${i}\n`);
+  // the clock went back after the first error: it is the newest by time, 70 lines up the file
+  writeFileSync(join(r, "data/vendor/tinkerglass/log/tinkerglass.log"), "2026-12-06T06:00:00.000Z E menu[9] target\n" + later.join(""));
+  const home = last(r, "BACK");
+  assert.equal(of(home, K.ALERT)[0].label, "menu  ·  target");
+  const jump = last(r, "RIGHT,OK");
+  const logs = of(jump, K.LOG);
+  assert.equal(logs.length, 64, "still one screenful of lines");
+  assert.equal(jump.items.find((i) => i.sel)?.label, "menu: target");
+  const browse = last(r, "RIGHT,OK,LEFT,UP,DOWN,RIGHT");
+  assert.equal(of(browse, K.LOG)[0].label, "menu: later 69", "back from the rail: the newest lines again");
 });
 
 test("unchanged tails are cached; appends keep the selected line and rotation clears a missing component", async () => {
