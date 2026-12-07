@@ -9,9 +9,9 @@ const val MIME_HEVC = "video/hevc"
  * The HEVC source therefore has no TCP form and forces HTTP.
  */
 enum class Source(val id: String?, val label: String, val detail: String, val mime: String?) {
-    AUTO(null, "Auto", "Whatever the goggles' Screen Cast setting chooses", null),
-    LIVEVIEW("liveview", "H.264 liveview", "DJI's own stream with the OSD. Plays on every phone, more delay", MIME_AVC),
-    HEVC("hevc", "HEVC composite", "Picture and OSD encoded by the goggles. Lowest delay", MIME_HEVC);
+    AUTO(null, "Auto", "Goggles' choice", null),
+    LIVEVIEW("liveview", "H.264 liveview", "DJI's stream, more delay", MIME_AVC),
+    HEVC("hevc", "HEVC composite", "Lowest delay", MIME_HEVC);
 
     val needsHttp: Boolean get() = this == HEVC
 

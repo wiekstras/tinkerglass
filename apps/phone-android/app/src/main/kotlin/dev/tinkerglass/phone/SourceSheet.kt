@@ -70,8 +70,8 @@ class SourceSheet(
         sources.addView(context.label("Video source", 22f, M3.ON_SURFACE, true))
         sources.addView(
             context.label(
-                if (status == null) "The goggles' status is not reachable yet, so this is the standard list."
-                else "The goggles are sending ${Fmt.codec(status.codec)} now (${sourceName(status.source)}).",
+                if (status == null) "Goggles not reachable"
+                else "Now: ${Fmt.codec(status.codec)} (${sourceName(status.source)})",
                 13f, M3.ON_VARIANT,
             ),
             lp().margins(0, context.dp(4), 0, context.dp(8)),
@@ -86,7 +86,7 @@ class SourceSheet(
         support.fallbackNote(selected)?.let { info.addView(context.label(it, 13f, M3.WARN), lp().margins(0, context.dp(14), 0, 0)) }
         if (selected.needsHttp && !httpPreferred) {
             info.addView(
-                context.label("This source is requested over HTTP /stream (port 47802); TCP cannot ask for it.", 13f, M3.ON_VARIANT),
+                context.label("Uses HTTP (port 47802)", 13f, M3.ON_VARIANT),
                 lp().margins(0, context.dp(14), 0, 0),
             )
         }

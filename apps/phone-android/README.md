@@ -46,10 +46,15 @@ goggles' hotspot, over mobile data). Cleartext is allowed; the app does not use 
 - **Source picker**: Auto, H.264 liveview, HEVC composite (the ids in `/status` `sources`). Over HTTP it is
   `/stream?source=`; over TCP Auto is HELO pixfmt 3 and liveview pixfmt 1; HEVC composite has no TCP form and forces
   HTTP. Without an HEVC decoder (`MediaCodecList`) everything falls back to the liveview and the sheet says so.
-- **Connect screen**: address, Find goggles, recent hosts (6), error text with what to do (`Problems.kt`), phone
-  Wi-Fi and USB state.
+- **Connect screen**: address, Find goggles, recent hosts (6) with a green dot for the ones whose Screen Cast answers
+  discovery now (`HostProbe`, every 3 s), error text with what to do (`Problems.kt`), phone Wi-Fi and USB state.
+- **USB**: with the goggles plugged into the phone, **Watch over USB** claims the goggles' tinkerglass video
+  interface, starts the bridge through control interface 0 (`Hello`, `Launch screencast usb`: `UsbControl.kt`) and
+  reads the same wire format as TCP. No network and no `/status`, so the frame rate and bitrate chips do not apply.
+  The phone must be the USB host: in Android's USB notification pick "USB controlled by: This device".
+  Plugging the goggles in can also open the app (`USB_DEVICE_ATTACHED`, `res/xml/usb_goggles.xml`).
 - Reconnects at most 3 times in a row (after 1, 2 and 4 s; a session that delivered video starts the count again),
-  then shows **Disconnected** with the reason, Reconnect and Stop stream, and polls nothing until you choose. 3 s
+  then shows **Disconnected** with the reason, Reconnect and Disconnect, and polls nothing until you choose. 3 s
   without data counts as lost.
 - Launch extras for adb: `--es host IP --ez http false --es source auto|liveview|hevc --es probe LABEL`.
 
@@ -75,7 +80,8 @@ adb logcat -s tg-decoder          # which decoder and options were used
 1. On the goggles, bring the network up in `ap` or `join` mode (More, Network, or `tg network`), then More, Screen Cast.
 2. Join the phone to the `tinkerglass` hotspot (or the same network), open the app, tap **Find goggles** or type
    `192.168.4.1`. Android may ask to stay on a Wi-Fi without internet: say yes.
-3. Over USB there is no network path from a phone to the goggles.
+3. Over USB: plug the goggles into the phone, pick "USB controlled by: This device" if Android asks, then
+   **Watch over USB**.
 
 ## H.264 and HEVC
 

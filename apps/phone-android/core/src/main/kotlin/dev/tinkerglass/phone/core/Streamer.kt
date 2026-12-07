@@ -27,9 +27,10 @@ class Streamer(
     private val httpPing: Boolean = false,
     private val source: Source = Source.AUTO,
     private val policy: ReconnectPolicy = ReconnectPolicy(),
+    private val open: (() -> BytePipe)? = null,
 ) {
     @Volatile private var stopped = false
-    @Volatile private var socket: Socket? = null
+    @Volatile private var pipe: BytePipe? = null
     private var thread: Thread? = null
 
     fun start() {
@@ -40,17 +41,14 @@ class Streamer(
 
     fun stop() {
         stopped = true
-        try {
-            socket?.close()
-        } catch (_: IOException) {
-        }
+        pipe?.close()
         thread?.interrupt()
         thread?.join(2000)
     }
 
     private fun loop() {
         while (!stopped) {
-            listener.onState("connecting $host:$port")
+            listener.onState(if (open != null) "connecting $host" else "connecting $host:$port")
             var why = "the stream ended"
             got = false
             try {
@@ -79,24 +77,17 @@ class Streamer(
     @Volatile private var got = false
 
     private fun session() {
-        val s = Socket()
-        socket = s
+        val s = open?.invoke() ?: SocketPipe(host, port)
+        pipe = s
         try {
-            s.tcpNoDelay = true
-            s.receiveBufferSize = 256 * 1024
-            s.connect(InetSocketAddress(host, port), 2000)
-            s.soTimeout = 1000
-            val out = s.getOutputStream()
-            val input = s.getInputStream()
             val nonce = SecureRandom().nextInt().let { if (it == 0) 1 else it }
             val reader = Reader(nonce)
             val httpReader = HttpAuReader()
             if (http) {
-                out.write("GET /stream${StreamPlan.of(source, true).query} HTTP/1.1\r\nHost: $host\r\nAccept: */*\r\nConnection: close\r\n\r\n".toByteArray())
+                s.write("GET /stream${StreamPlan.of(source, true).query} HTTP/1.1\r\nHost: $host\r\nAccept: */*\r\nConnection: close\r\n\r\n".toByteArray())
             } else {
-                out.write(Wire.hello(nonce, StreamPlan.of(source, false).pixfmt))
+                s.write(Wire.hello(nonce, StreamPlan.of(source, false).pixfmt))
             }
-            out.flush()
             if (http && httpPing) startHttpPing(sessionId)
             val buf = ByteArray(64 * 1024)
             val events = ArrayList<Incoming>()
@@ -107,17 +98,15 @@ class Streamer(
             while (!stopped) {
                 val now = System.nanoTime()
                 if (!http && now - lastPing > pingIntervalNanos) {
-                    out.write(Wire.ping(now / 1000))
-                    out.flush()
+                    s.write(Wire.ping(now / 1000))
                     lastPing = now
                 }
-                val n = try {
-                    input.read(buf)
-                } catch (_: SocketTimeoutException) {
+                val n = s.read(buf)
+                if (n < 0) throw IOException("closed by the goggles")
+                if (n == 0) {
                     if (System.nanoTime() - lastRx > 3_000_000_000L) throw IOException("no data for 3 s")
                     continue
                 }
-                if (n < 0) throw IOException("closed by the goggles")
                 lastRx = System.nanoTime()
                 val arrival = lastRx
                 if (http) {
@@ -160,18 +149,14 @@ class Streamer(
             }
             if (!http) {
                 try {
-                    out.write(Wire.quit())
-                    out.flush()
+                    s.write(Wire.quit())
                 } catch (_: IOException) {
                 }
             }
         } finally {
             sessionId++
-            try {
-                s.close()
-            } catch (_: IOException) {
-            }
-            socket = null
+            s.close()
+            pipe = null
         }
     }
 
@@ -203,5 +188,47 @@ class Streamer(
         }, "tg-ping")
         t.isDaemon = true
         t.start()
+    }
+}
+
+interface BytePipe {
+    fun write(b: ByteArray)
+
+    fun read(buf: ByteArray): Int
+
+    fun close()
+}
+
+class SocketPipe(host: String, port: Int) : BytePipe {
+    private val s = Socket()
+
+    init {
+        try {
+            s.tcpNoDelay = true
+            s.receiveBufferSize = 256 * 1024
+            s.connect(InetSocketAddress(host, port), 2000)
+            s.soTimeout = 1000
+        } catch (e: IOException) {
+            close()
+            throw e
+        }
+    }
+
+    override fun write(b: ByteArray) {
+        s.getOutputStream().write(b)
+        s.getOutputStream().flush()
+    }
+
+    override fun read(buf: ByteArray): Int = try {
+        s.getInputStream().read(buf)
+    } catch (_: SocketTimeoutException) {
+        0
+    }
+
+    override fun close() {
+        try {
+            s.close()
+        } catch (_: IOException) {
+        }
     }
 }

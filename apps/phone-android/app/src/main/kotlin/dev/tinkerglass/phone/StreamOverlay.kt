@@ -109,7 +109,7 @@ class StreamOverlay(
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also { it.leftMargin = context.dp(12) })
         col.addView(buttons, lp().margins(0, context.dp(12), 0, 0))
         col.addView(context.button("Stop stream", ButtonStyle.DANGER) { onStop() }, lp().margins(0, context.dp(12), 0, 0))
-        col.addView(context.label("Stop ends the stream on the goggles and takes their network down. Disconnect leaves them streaming.", 12f, M3.ON_VARIANT),
+        col.addView(context.label("Stop also turns the goggles' network off", 12f, M3.ON_VARIANT),
             lp().margins(context.dp(4), context.dp(6), 0, 0))
 
         stats = context.card().apply { isClickable = true }
@@ -207,10 +207,10 @@ class StreamOverlay(
         for (m in EncSettings.MBIT_CHOICES) mbitRow.addView(chip("$m Mbit/s", m == e.mbit) { onSettings(enc.copy(mbit = m)) })
         val src = status?.sourceFps ?: EncSettings.SOURCE_FPS
         encNote.text = when {
-            status != null && !status.control -> "These goggles' Screen Cast is too old to change the stream: update the mods."
-            hevc == false -> "Frame rate and bitrate apply to the HEVC sources. DJI's H.264 liveview keeps its own (pick HEVC in Source)."
-            e.fps > src -> "${e.fps} fps asked, ${e.deliveredFps(src)} delivered: the goggles' picture runs at $src fps. Size stays 1920x1080 (the goggles' encoder cannot scale)."
-            else -> "Applied live, with a key frame. Size stays 1920x1080 (the goggles' encoder cannot scale)."
+            status != null && !status.control -> "Update Screen Cast to change these"
+            hevc == false -> "HEVC sources only"
+            e.fps > src -> "Goggles deliver ${e.deliveredFps(src)} fps max"
+            else -> ""
         }
     }
 

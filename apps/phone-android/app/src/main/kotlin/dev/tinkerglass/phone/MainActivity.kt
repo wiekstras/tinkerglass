@@ -2,6 +2,8 @@ package dev.tinkerglass.phone
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.Color
 import android.net.ConnectivityManager
@@ -77,6 +79,16 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
     private var decoder: VideoDecoder? = null
     private var streamer: Streamer? = null
     private var discoverer: Discoverer? = null
+    private var hostProbe: HostProbe? = null
+    private lateinit var usbGoggles: UsbGoggles
+    private var usbSeen = false
+    private val usbPermission = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (i.getBooleanExtra(android.hardware.usb.UsbManager.EXTRA_PERMISSION_GRANTED, false)) connectTo(UsbGoggles.HOST, false)
+            else connect.setProblem(Problem(Phase.PROBLEM, "USB permission denied", null))
+        }
+    }
+    private var started = false
     private var poller: StatusPoller? = null
     private var probeMode: String? = null
     private var csv: java.io.Writer? = null
@@ -105,7 +117,8 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
             if (now - netAt > 2_000_000_000L) {
                 net = PhoneNet.read(this@MainActivity)
                 netAt = now
-                if (!live) connect.setNet(net)
+                usbSeen = usbGoggles.device() != null
+                if (!live) connect.setUsb(usbSeen, net)
             }
             if (live) {
                 watchLink(now)
@@ -139,6 +152,7 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = Prefs(this)
+        usbGoggles = UsbGoggles(this)
         support = CodecProbe.detect()
         source = prefs.source
         val root = FrameLayout(this)
@@ -157,7 +171,9 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
         connect = ConnectScreen(this, ::connectTo, ::toggleDiscovery, { openSheet() }) { h ->
             prefs.recent = RecentHosts.remove(prefs.recent, h)
             connect.setRecent(prefs.recent)
+            probeRecent()
         }
+        connect.onUsb = ::watchUsb
         root.addView(connect, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         sheet = SourceSheet(this, ::pickSource)
@@ -174,6 +190,11 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
         intent.getStringExtra("host")?.let {
             prefs.host = it
             prefs.http = intent.getBooleanExtra("http", false)
+            prefs.streaming = true
+        }
+        if (intent.action == android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            prefs.host = UsbGoggles.HOST
+            prefs.http = false
             prefs.streaming = true
         }
         intent.getStringExtra("probe")?.let { openProbe(it) }
@@ -222,6 +243,16 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
             overlay.setChrome(false)
             connect.setNet(net)
         }
+        probeRecent()
+    }
+
+    private fun probeRecent() {
+        hostProbe?.stop()
+        hostProbe = null
+        if (!started || live) return
+        val hosts = prefs.recent
+        if (hosts.isEmpty()) return
+        hostProbe = HostProbe(hosts) { online -> ui.post { connect.setOnline(online) } }.also { it.start() }
     }
 
     private fun updateSourceLabels() {
@@ -240,14 +271,13 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
         }
     }
 
-    /** The banner: gave up (Reconnect), a weak link (Stop), or what the stream state means. */
     private fun showState(now: Long) {
         val g = gaveUp
         val w = weakNote
         when {
             g != null -> overlay.setProblem(g, listOf(
                 Action("Reconnect", ButtonStyle.FILLED) { reconnect() },
-                Action("Stop stream", ButtonStyle.DANGER) { stopEverything() },
+                Action("Disconnect", ButtonStyle.TONAL) { disconnect() },
             ))
             w != null -> overlay.setProblem(Problem(Phase.PROBLEM, "Weak Wi-Fi", w), listOf(
                 Action("Stop stream", ButtonStyle.DANGER) { stopEverything() },
@@ -264,8 +294,7 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
         val cur = currentEnc()
         val low = if (hevc == true && status?.control == true) cur.lower() else null
         if (low != null) postSettings(low)
-        weakNote = (if (low != null) "Lowered to ${low.fps} fps, ${low.mbit} Mbit/s. " else "") +
-            "Video over a weak link may stall. If you are flying, stop the stream: it also turns the goggles' network off."
+        weakNote = (if (low != null) "Weak link: lowered to ${low.fps} fps, ${low.mbit} Mbit/s" else "Weak link") + ". Flying? Stop turns Wi-Fi off"
     }
 
     /** What the goggles were last asked for in this stream, else what they report, else the saved choice. */
@@ -296,8 +325,7 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
         overlay.setSignals(status, statusReached, net)
         overlay.setEnc(currentEnc(), status, hevc)
         val s = status
-        val hide = "Tap the picture to hide this panel"
-        overlay.setFooter(controlError ?: if (s == null) hide else "Goggles ${s.version ?: ""}, up ${Fmt.uptime(s.uptimeS)}. $hide")
+        overlay.setFooter(controlError ?: if (s == null) "" else "Goggles ${s.version ?: ""}, up ${Fmt.uptime(s.uptimeS)}")
     }
 
     private fun openSheet() {
@@ -327,7 +355,7 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
         connect.setFinding(false)
         prefs.host = e.text()
         prefs.http = http
-        prefs.recent = RecentHosts.add(prefs.recent, e.text())
+        if (e.host != UsbGoggles.HOST) prefs.recent = RecentHosts.add(prefs.recent, e.text())
         prefs.streaming = true
         connect.setRecent(prefs.recent)
         showScreen(true)
@@ -361,13 +389,13 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
         connect.setRecent(prefs.recent)
         if (ep == null || port == null) return
         bindToWifi()
-        connect.setProblem(Problem(Phase.IDLE, "Stopping the stream", "Asking the goggles to stop Screen Cast and take their network down."))
+        connect.setProblem(Problem(Phase.IDLE, "Stopping…", null))
         control.execute {
             val r = Control.stop(ep.host, port)
             ui.post {
                 connect.setProblem(
-                    if (r.ok) Problem(Phase.IDLE, "Stream stopped", "Screen Cast and the goggles' network are off. To watch again, start Screen Cast on the goggles (More, Screen Cast).")
-                    else Problem(Phase.PROBLEM, "The goggles did not confirm the stop", "${r.body.ifEmpty { "HTTP ${r.code}" }}. On the goggles choose More, Stop Screen Cast.")
+                    if (r.ok) Problem(Phase.IDLE, "Stopped", null)
+                    else Problem(Phase.PROBLEM, "Stop not confirmed", r.body.ifEmpty { "HTTP ${r.code}" })
                 )
             }
         }
@@ -383,7 +411,7 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
         }
         connect.setProblem(null)
         bindToWifi()
-        connect.setFinding(true, "Asking the local network. A sweep of nearby addresses starts after 1 s; up to 20 s in all.")
+        connect.setFinding(true, "Searching…")
         @Suppress("DEPRECATION")
         val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         discoverer = Discoverer(wifi) { found ->
@@ -391,7 +419,7 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
                 discoverer = null
                 connect.setFinding(false)
                 if (found == null) {
-                    val hint = if (net.wifi) "Check Screen Cast is running on the goggles (More, Screen Cast) and the network mode is ap or join, then try again or type the address."
+                    val hint = if (net.wifi) "Start Screen Cast on the goggles"
                     else Problems.NO_WIFI
                     connect.setProblem(Problem(Phase.PROBLEM, "No goggles answered", hint))
                 } else {
@@ -423,6 +451,7 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
     private fun startStream() {
         stopStream()
         val e = Endpoint.parse(prefs.host).endpoint ?: return
+        if (e.host == UsbGoggles.HOST) return startUsbStream()
         val http = prefs.http
         val effective = support.effective(source)
         val plan = StreamPlan.of(effective, http)
@@ -449,6 +478,28 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
         }
     }
 
+    private fun startUsbStream() {
+        val effective = support.effective(source).let { if (it.needsHttp) Source.AUTO else it }
+        target = "USB"
+        status = null
+        statusReached = false
+        hevc = null
+        gaveUp = null
+        weakNote = null
+        weak.reset()
+        controlError = null
+        streamer = Streamer("USB", 0, false, this, 250_000_000L, true, effective, open = { usbGoggles.open() }).also { it.start() }
+    }
+
+    private fun watchUsb() {
+        val d = usbGoggles.device()
+        if (d == null) {
+            connect.setProblem(Problem(Phase.PROBLEM, "No goggles on USB", "Pick \"USB controlled by: This device\" in Android's USB notification"))
+            return
+        }
+        if (usbGoggles.permitted(d)) connectTo(UsbGoggles.HOST, false) else usbGoggles.askPermission(d)
+    }
+
     private fun stopStream() {
         streamer?.stop()
         streamer = null
@@ -465,9 +516,13 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
                 android.net.NetworkRequest.Builder().addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI).build(), netCallback)
         } catch (_: RuntimeException) {
         }
+        val f = IntentFilter(UsbGoggles.ACTION_PERMISSION)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbPermission, f, RECEIVER_NOT_EXPORTED) else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(usbPermission, f)
         ui.post(tick)
         if (probeMode != null) ui.postDelayed(report, 30_000)
         if (live && gaveUp == null) startStream()
+        started = true
+        probeRecent()
     }
 
     override fun onStop() {
@@ -475,6 +530,7 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
             (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(netCallback)
         } catch (_: RuntimeException) {
         }
+        unregisterReceiver(usbPermission)
         ui.removeCallbacks(tick)
         ui.removeCallbacks(report)
         if (probeMode != null) Log.i(PROBE_TAG, "final ${probeMode}\n" + probe.report(System.nanoTime()))
@@ -483,6 +539,8 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
         discoverer = null
         connect.setFinding(false)
         stopStream()
+        started = false
+        probeRecent()
         super.onStop()
     }
 
@@ -549,7 +607,7 @@ class MainActivity : Activity(), StreamListener, SurfaceHolder.Callback {
         ui.post {
             if (!live) return@post
             val p = Problems.explain(reason, target, net.wifi)
-            gaveUp = Problem(Phase.PROBLEM, "Disconnected", "${p.title}${p.hint?.let { ". $it" } ?: ""} Gave up after 3 tries.")
+            gaveUp = Problem(Phase.PROBLEM, "Disconnected", "${p.title}${p.hint?.let { ". $it" } ?: ""}. Gave up after 3 tries")
             poller?.stop()
             poller = null
             overlay.setChrome(false)

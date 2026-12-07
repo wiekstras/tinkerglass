@@ -115,7 +115,7 @@ class ControlTest {
 
     @Test fun retryCountShowsInTheHint() {
         val p = Problems.explain("closed by the goggles, retrying (2 of 3)", "x:1", true)
-        assertEquals("The goggles closed the connection", p.title)
-        assertTrue(p.hint!!.endsWith("Retrying 2 of 3."))
+        assertEquals("Goggles closed the connection", p.title)
+        assertTrue(p.hint!!.endsWith("Retry 2/3"))
     }
 }

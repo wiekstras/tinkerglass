@@ -1,6 +1,7 @@
 package dev.tinkerglass.phone
 
 import android.content.Context
+import android.graphics.drawable.GradientDrawable
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -34,6 +35,9 @@ class ConnectScreen(
     private val wifiText: TextView
     private val usbText: TextView
     private val findNote: TextView
+    private val usbButton: TextView
+    private var usbSeen = false
+    var onUsb: () -> Unit = {}
     private val cols: LinearLayout
     private val left: LinearLayout
     private val right: LinearLayout
@@ -48,10 +52,10 @@ class ConnectScreen(
 
         left = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         left.addView(context.label("Tinkerglass", 32f, M3.ON_SURFACE, true))
-        left.addView(context.label("Watch the goggles' Screen Cast on this phone", 15f, M3.ON_VARIANT), lp().margins(0, context.dp(6), 0, context.dp(24)))
+        left.addView(context.label("Screen Cast viewer", 15f, M3.ON_VARIANT), lp().margins(0, context.dp(6), 0, context.dp(24)))
 
         hostField = EditText(context).apply {
-            hint = "Goggles address, for example 192.168.4.1"
+            hint = "Goggles address"
             setTextColor(M3.ON_SURFACE)
             setHintTextColor(M3.OUTLINE)
             textSize = 17f
@@ -71,11 +75,14 @@ class ConnectScreen(
         row.addView(findButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also { it.leftMargin = context.dp(12) })
         left.addView(row, lp().margins(0, context.dp(16), 0, 0))
 
+        usbButton = context.button("Watch over USB", ButtonStyle.FILLED) { onUsb() }.apply { visibility = View.GONE }
+        left.addView(usbButton, lp().margins(0, context.dp(12), 0, 0))
+
         findNote = context.label("", 13f, M3.ON_VARIANT).apply { visibility = View.GONE }
         left.addView(findNote, lp().margins(context.dp(4), context.dp(10), 0, 0))
 
         httpSwitch = Switch(context).apply {
-            text = "Use HTTP /stream (port 47802) instead of TCP 47800"
+            text = "HTTP (port 47802)"
             setTextColor(M3.ON_VARIANT)
             textSize = 14f
             minHeight = context.dp(M3.MIN_TARGET_DP)
@@ -165,37 +172,70 @@ class ConnectScreen(
         errorHint.visibility = if (p.hint == null) View.GONE else View.VISIBLE
     }
 
+    private val dots = HashMap<String, Pair<View, TextView>>()
+    private var online: Set<String> = emptySet()
+
     fun setRecent(list: List<String>) {
         recentBox.removeAllViews()
+        dots.clear()
         if (list.isEmpty()) {
-            recentBox.addView(context.label("None yet. Hosts you connect to appear here.", 14f, M3.ON_VARIANT))
+            recentBox.addView(context.label("None yet", 14f, M3.ON_VARIANT))
             return
         }
         for (h in list) {
             val r = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-            }
-            val name = context.label(h, 16f, M3.ON_SURFACE).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                minHeight = context.dp(M3.MIN_TARGET_DP)
+                minimumHeight = context.dp(M3.MIN_TARGET_DP)
                 isClickable = true
                 setOnClickListener {
                     hostField.setText(h)
                     connect()
                 }
             }
-            r.addView(name, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val dot = context.dot(M3.OUTLINE_VARIANT)
+            r.addView(dot, LinearLayout.LayoutParams(context.dp(12), context.dp(12)).margins(0, 0, context.dp(12), 0))
+            val text = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            text.addView(context.label(h, 16f, M3.ON_SURFACE))
+            val state = context.label("", 13f, M3.ON_VARIANT)
+            text.addView(state)
+            r.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             r.addView(context.button("Forget", ButtonStyle.TEXT) { onForget(h) })
             recentBox.addView(r)
+            dots[h] = dot to state
+        }
+        setOnline(online, checked = false)
+    }
+
+    fun setOnline(hosts: Set<String>, checked: Boolean = true) {
+        online = hosts
+        for ((h, v) in dots) {
+            val on = h in hosts
+            (v.first.background as GradientDrawable).setColor(if (on) M3.OK else M3.OUTLINE_VARIANT)
+            v.second.text = when {
+                on -> "Online"
+                checked -> "Not answering"
+                else -> "Checking…"
+            }
+            v.second.setTextColor(if (on) M3.OK else M3.ON_VARIANT)
         }
     }
 
     fun setNet(n: PhoneNet) {
         wifiBars.set(n.rssiDbm)
-        wifiText.text = if (!n.wifi) "Wi-Fi: not connected. Join the goggles' hotspot or their network."
-        else "Wi-Fi connected, ${Fmt.band(n.band)}, ${Fmt.dbm(n.rssiDbm)}"
-        usbText.text = if (n.usbPlugged) "USB: plugged in. USB gives the phone no path to the goggles, so use Wi-Fi."
-        else "USB: not plugged in. The stream always runs over Wi-Fi."
+        wifiText.text = if (!n.wifi) "Wi-Fi off"
+        else "Wi-Fi ${Fmt.band(n.band)}, ${Fmt.dbm(n.rssiDbm)}"
+        usbText.text = when {
+            usbSeen -> "Goggles on USB"
+            n.usbPlugged -> "USB: no goggles seen. Plugged into them? In Android's USB notification pick \"USB controlled by: This device\""
+            else -> ""
+        }
+        usbText.visibility = if (usbSeen || n.usbPlugged) View.VISIBLE else View.GONE
+    }
+
+    fun setUsb(seen: Boolean, n: PhoneNet) {
+        usbSeen = seen
+        usbButton.visibility = if (seen) View.VISIBLE else View.GONE
+        setNet(n)
     }
 }
