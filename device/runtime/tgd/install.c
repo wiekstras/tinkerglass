@@ -302,7 +302,7 @@ int cmd_commit(const char *stage_arg, int ram) {
             char cur[96];
             tgd_current_dir(cur, sizeof cur);
             if (vendor_rw() == 0) prune_versions(cur[0] ? cur : NULL, NULL);
-            vendor_ro();
+            if (vendor_ro() < 0) { idx_free(&x); return tgd_fail("/vendor is NOT read-only"); }
         }
         if (vendor_free() < need) {
             idx_free(&x);
