@@ -67,7 +67,7 @@ function container(): number {
     "pnpm test",
     `bash ${BRIDGE_TESTS}`,
   ].join(" && ");
-  return run(rt, ["run", "--rm", "--volume", `${ROOT}:/src:ro`, "--volume", `${STORE}:/pnpm-store`, IMAGE, "sh", "-c", script]);
+  return run(rt, ["run", "--rm", "--tmpfs", "/tmp:exec,mode=1777", "--volume", `${ROOT}:/src:ro`, "--volume", `${STORE}:/pnpm-store`, IMAGE, "sh", "-c", script]);
 }
 
 register(`${DEV}test`, {
