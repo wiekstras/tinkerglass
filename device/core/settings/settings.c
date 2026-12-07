@@ -990,7 +990,13 @@ int main(void) {
     }
     remember_save(&c);
     tg_ui_close(ui);
-    if (c.reload) request(TG_PATH_RUN, TG_FILE_RELOAD_REQ, "settings\n");
-    if (c.launch >= 0) launch_id(g_apps[c.launch].id);
+    if (c.reload) {
+        /* the reload stops what the current UI starts: tgd hands the app to the next UI's menu */
+        char why[TXT + 20] = "settings\n";
+        if (c.launch >= 0) snprintf(why, sizeof why, "settings\nlaunch %s\n", g_apps[c.launch].id);
+        request(TG_PATH_RUN, TG_FILE_RELOAD_REQ, why);
+    } else if (c.launch >= 0) {
+        launch_id(g_apps[c.launch].id);
+    }
     return 0;
 }

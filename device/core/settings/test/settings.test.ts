@@ -474,6 +474,15 @@ test("a launch request is never replaced before core.menu takes it", () => {
   assert.equal(launched(r), "tools.1\n", "once taken, the next one goes in");
 });
 
+test("an app opened after a change that needs a reload goes with the reload request", () => {
+  const r = withMenu();
+  // Settings, Background (after Stream), a new picture, Back applies it; then Apps, PC Display
+  run(r, "DOWN,DOWN,OK,DOWN,OK,RIGHT,BACK,BACK,UP,OK,OK");
+  assert.equal(conf(r), "picture=Aurora\n");
+  assert.equal(readFileSync(join(r, "data/vendor/tinkerglass/run/reload.req"), "utf8"), "settings\nlaunch pcdisplay.0\n");
+  assert.ok(!existsSync(launchReq(r)), "not to the menu of the UI the reload stops");
+});
+
 test("keys: the rail and the content stop at their ends; Right or OK enters, Left or Back leaves, Back on the rail closes", () => {
   const r = withMenu();
   assert.deepEqual(screens(r, "UP,DOWN,DOWN,DOWN,DOWN,DOWN,BACK").map((s) => s.title),

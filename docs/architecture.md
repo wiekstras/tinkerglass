@@ -197,7 +197,8 @@ session (`tg start`, the app's Restart) uses the reload request the same way.
 the same environment and SELinux domain as a tap (`dji_services`), the args after the entry's
 own. `tg dev open`, the PC Display panel and eyepiece-pc use it. An app started from the ADB shell
 runs as `su` instead, with the shell's environment. The request needs the mods running; nothing
-else picks it up.
+else picks it up. `core.menu` claims a request by renaming it to `launch.req.taken` before reading
+it, so one written meanwhile waits for its next poll (100 ms) instead of being removed unread.
 
 ### No panic combo
 
@@ -358,7 +359,11 @@ settings schema into the installed version (`settings`). A setting marked `"live
 is saved to `config/<id>.conf` as it changes and its mod notices the change itself, so a choice
 (a sound, a background, an OSD font) is heard or seen at once. The others are staged until Back or
 Apply; only pages with such settings have an Apply bar. On closing, the console requests a UI
-reload (`run/reload.req`) if a staged write required one. System acts on tinkerglass itself: reboot the goggles, stop
+reload (`run/reload.req`) if a staged write required one. An app opened from Apps then goes in that
+request (`launch <entry id>` after the first line) rather than to the menu: the reload would stop it.
+`tgd` writes it to `run/menu/launch.req` once the new UI's loader reports every module initialised
+and frames drawn. Apps' toggles and actions write `run/menu/launch.req` themselves; a request
+`core.menu` has not taken yet is never replaced. System acts on tinkerglass itself: reboot the goggles, stop
 the mods until the next power-on (`run/stop.req`), and turn tinkerglass off for good (the kill
 switch, `state/disabled`, then the same stop). Each ends the app once its request is written; the session
 does the rest. A request that cannot be written keeps the console open with a red note: a Turn off

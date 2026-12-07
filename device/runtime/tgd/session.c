@@ -396,6 +396,12 @@ static int is_healthy(pid_t child, int expected, char *report, size_t n) {
            field(report, "expected") == expected;
 }
 
+/* The UI runs: every module is initialised (core.menu takes launch requests) and it draws. */
+static int ui_running(pid_t child, int expected) {
+    char report[300];
+    return is_healthy(child, expected, report, sizeof report) && field(report, "frames") > 0;
+}
+
 static int daemonize(void) {
     int fds[2];
     if (pipe(fds) < 0) return -1;
@@ -623,6 +629,7 @@ int cmd_session(int boot, int detach) {
     pid_t self = getpid();
     int64_t window_start = tgc_mono_ms(), started;
     int crashes = 0, healthy = 0, rc = 0;
+    char launch_after[64] = "";    /* a reload's app, for core.menu once the new UI runs */
     /* boot: a healthy start still counts as an attempt until it has run this
      * long. A failure that only shows minutes later (a kernel panic from a
      * wedged TEE call, ~2 min after the UI was killed) then still
@@ -736,7 +743,25 @@ int cmd_session(int boot, int detach) {
         /* reload (the settings app changed a mod's config): a fresh UI, not a crash */
         runf(p, sizeof p, TG_FILE_RELOAD_REQ);
         if (tgc_exists(p)) {
+            char req[128] = "";
+            tgc_read(p, req, sizeof req);
             unlink(p);
+            /* "launch <id>": an app opened after the change; the UI this reload stops would take it
+             * down, so it starts once the next UI runs (below) */
+            const char *l = strstr(req, "launch ");
+            if (l && (l == req || l[-1] == '\n')) {
+                l += 7;
+                size_t n = strcspn(l, "\n");
+                launch_after[0] = 0;
+                if (n < sizeof launch_after) {
+                    memcpy(launch_after, l, n);
+                    launch_after[n] = 0;
+                }
+                if (!tgc_valid_token(launch_after, sizeof launch_after - 1)) {
+                    tgc_log('W', "tgd", "%s: reload: ignoring an invalid launch", mode);
+                    launch_after[0] = 0;
+                }
+            }
             tgc_log('I', "tgd", "%s: reloading the UI (settings changed)", mode);
             let_ui_settle(proc_age_ms(child), "the modded UI");
             stop_apps();
@@ -747,6 +772,14 @@ int cmd_session(int boot, int detach) {
             healthy = 0;
             write_session(mode, self, child, tgc_now_ms(), 0);
             continue;
+        }
+        if (*launch_after && ui_running(child, expected)) {
+            runf(p, sizeof p, TG_FILE_LAUNCH_REQ);
+            char line[sizeof launch_after + 1];
+            snprintf(line, sizeof line, "%s\n", launch_after);
+            if (tgc_write_str(p, line) < 0) tgc_log('E', "tgd", "%s: cannot hand %s to the menu: %s", mode, launch_after, strerror(errno));
+            else tgc_log('I', "tgd", "%s: launching %s after the reload", mode, launch_after);
+            launch_after[0] = 0;
         }
         int status;
         pid_t r = waitpid(child, &status, WNOHANG);

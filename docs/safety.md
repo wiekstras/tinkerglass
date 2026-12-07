@@ -142,6 +142,7 @@ working there; nothing of tinkerglass is validated on them and boot start is off
 | UI toolkit and settings app (self-drawn frames on the video plane, buttons, screenshots, save, reload) | **validated on hardware** |
 | Popup mode (the settings card drawn by the UI itself through core.display, live GUI around it, BACK closes it; each frame copies and redraws only what changed) | **validated on hardware** under enforcing; the frame protocol (`tg_popup.h`: changed area, seqlock) host-tested (`device/core/display/test`) |
 | Settings applied through `run/reload.req` from the web app | host-tested; **not yet validated** on hardware |
+| An app opened in the console after a change that needs a reload (`launch` in `run/reload.req`, started once the new UI runs); launch requests claimed by rename and never replaced by the console | host-tested (`device/runtime/tgd/test`, `device/core/menu/test`, `device/core/settings/test`); **not yet validated** on hardware |
 | PC Display: bridge, hardware decode, display output, BACK exit, also under enforcing | **validated on hardware** with eyepiece-pc 0.3 |
 | Background mod: uploaded picture | **validated on hardware** |
 | Background presets (shipped JPEGs served by the mod), live refresh | host-tested (`mods/background/test`); **not yet validated** on hardware |

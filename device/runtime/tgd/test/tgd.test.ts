@@ -845,6 +845,28 @@ describe("start", () => {
     assert.equal(tgd(r, "stop").ok, true);
   });
 
+  test("a reload's launch goes to the next UI's menu once that UI runs", async () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r));
+    assert.equal(tgd(r, "start", "--detach").ok, true);
+    await until(() => read(r, "ui.log").includes("start"));
+    const run = join(r.dir, "data/vendor/tinkerglass/run");
+    mkdirSync(join(run, "menu"), { recursive: true });
+    writeFileSync(join(r.dir, "ui.mode"), "slow");
+    writeFileSync(join(run, "reload.req"), "settings\nlaunch pcdisplay.0\n");
+    await until(() => read(r, "ui.log").split("\n").filter((l) => l.startsWith("start")).length === 2);
+    assert.ok(!existsSync(join(run, "menu/launch.req")), "not while the new UI has drawn nothing");
+    await until(() => existsSync(join(run, "menu/launch.req")));
+    assert.equal(readFileSync(join(run, "menu/launch.req"), "utf8"), "pcdisplay.0\n");
+    rmSync(join(run, "menu/launch.req"));
+    writeFileSync(join(r.dir, "ui.mode"), "ok");
+    writeFileSync(join(run, "reload.req"), "settings\nlaunch ../x\n");
+    await until(() => read(r, "data/vendor/tinkerglass/log/tinkerglass.log").includes("ignoring an invalid launch"));
+    await until(() => read(r, "ui.log").split("\n").filter((l) => l.startsWith("start")).length === 3);
+    assert.ok(!existsSync(join(run, "menu/launch.req")), "an invalid id is never handed on");
+    assert.equal(tgd(r, "stop").ok, true);
+  });
+
   test("a healthy session forgets an earlier crash", async () => {
     const r = makeRoot();
     tgd(r, "commit", stage(r));

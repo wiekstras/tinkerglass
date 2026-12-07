@@ -53,6 +53,7 @@ while true; do sleep 0.05; done
 
 // Fake UI. Behaviour from $TG_ROOT/ui.mode: ok | crash | crash-in-init | silent | late-crash
 // (reports healthy modules, then crashes after a second: fine at the early report, never healthy)
+// | slow (modules loaded but no frame drawn for a second)
 export const FAKE_UI = `#!/bin/sh
 R="$TG_ROOT"
 echo "start pid=$$ preload=$LD_PRELOAD expect=$TG_EXPECT" >> "$R/ui.log"
@@ -62,6 +63,8 @@ case "$(cat "$R/ui.mode" 2>/dev/null)" in
   crash-in-init) echo "init $R/vendor/tinkerglass/vX/mods/bad/bad.so" > "$RUN/breadcrumb"; kill -SEGV $$ ;;
   silent) ;;
   late-crash) echo "pid=$$ loaded=$TG_EXPECT expected=$TG_EXPECT frames=12 t=10" > "$RUN/health"; sleep 1; kill -SEGV $$ ;;
+  slow) echo "pid=$$ loaded=$TG_EXPECT expected=$TG_EXPECT frames=0 t=1" > "$RUN/health"; sleep 1
+        echo "pid=$$ loaded=$TG_EXPECT expected=$TG_EXPECT frames=12 t=30" > "$RUN/health" ;;
   *) echo "pid=$$ loaded=$TG_EXPECT expected=$TG_EXPECT frames=12 t=30" > "$RUN/health" ;;
 esac
 trap 'echo "stop pid=$$" >> "$R/ui.log"; exit 0' TERM
