@@ -279,6 +279,27 @@ test("Stop mods asks first: Back keeps them running, OK stops them", () => {
   assert.ok(stop(r2));
 });
 
+test("Turn off reports what it could not do: the console stays to retry a failed stop", () => {
+  const tg = (r: string, p: string) => join(r, "data/vendor/tinkerglass", p);
+  const OFF = `${SYSTEM},DOWN,DOWN,OK,LEFT,OK`;   // the danger dialog's focus starts on Cancel
+  const r = root();
+  mkdirSync(tg(r, "state"));
+  mkdirSync(tg(r, "run/stop.req"));   // a directory where the request goes: the write fails
+  const s = screens(r, `${OFF},BACK,BACK`);
+  assert.ok(existsSync(tg(r, "state/disabled")), "off at power-on");
+  assert.deepEqual(s.map((x) => x.note).filter(Boolean), ["Off at power-on, not stopped"]);
+  assert.deepEqual([s.at(-1)!.title, s.at(-1)!.content], ["System", false], "still open: the first Back went to the rail");
+  rmSync(tg(r, "run/stop.req"), { recursive: true });
+  const again = screens(r, `${OFF},BACK,BACK`);
+  assert.ok(existsSync(tg(r, "run/stop.req")), "the retry stops the mods");
+  assert.ok(again.at(-1)!.content, "and closes the console: the Backs after it are never read");
+
+  const r2 = root();                   // no state directory: the marker cannot be written
+  run(r2, `${OFF},BACK,BACK`);
+  assert.ok(existsSync(tg(r2, "run/stop.req")) && !existsSync(tg(r2, "state/disabled")));
+  assert.match(readFileSync(tg(r2, "log/tinkerglass.log"), "utf8"), /cannot write .*state\/disabled/);
+});
+
 // mods as their mod.json would declare them: a program with a switch and a status card, PC Display, and a
 // mod that has neither menu entries nor settings, on Home only by its declaration
 const streamMod = validateManifest({

@@ -374,7 +374,8 @@ static void change(field_t *f, int dir) {
     }
 }
 
-enum { ACT_NONE = -1, ACT_REBOOT, ACT_STOP, ACT_OFF };
+/* ACT_STOP_ONLY: Turn off stopped the mods but could not keep them off at power-on */
+enum { ACT_NONE = -1, ACT_REBOOT, ACT_STOP, ACT_OFF, ACT_STOP_ONLY };
 
 static int request(const char *dir, const char *file, const char *what) {
     char p[TGC_PATH_MAX];
@@ -875,10 +876,14 @@ static int system_key(tg_ui *ui, console_t *c, int i) {
     if (i == ACT_REBOOT) {
         if (tgc_power_request(0) == 0) c->action = i;
         else tgc_log('E', "settings", "cannot request the reboot: %s", strerror(errno));
+        if (c->action == ACT_NONE) c->note = "Not rebooted";
     } else {
-        if (i == ACT_OFF && request(TG_PATH_STATE, TG_FILE_DISABLED, "disabled\n")) c->action = i;
-        if (request(TG_PATH_RUN, TG_FILE_STOP_REQ, "stop\n")) c->action = i;
+        int off = i == ACT_OFF && request(TG_PATH_STATE, TG_FILE_DISABLED, "disabled\n");
+        int stop = request(TG_PATH_RUN, TG_FILE_STOP_REQ, "stop\n");
+        if (stop) c->action = i == ACT_OFF && !off ? ACT_STOP_ONLY : i;
+        else c->note = off ? "Off at power-on, not stopped" : i == ACT_OFF ? "Not turned off" : "Not stopped";
     }
+    c->failed = c->action == ACT_NONE;
     return c->action != ACT_NONE;
 }
 
@@ -974,6 +979,10 @@ int main(void) {
         tg_ui_message(ui, "Turning off…", NULL);
         tg_ui_present(ui);
         usleep(800000);
+    } else if (c.action == ACT_STOP_ONLY) {
+        tg_ui_message(ui, "Stopping mods…", "Could not turn tinkerglass off: it still starts at power-on.");
+        tg_ui_present(ui);
+        usleep(2500000);
     } else if (c.reload) {
         tg_ui_message(ui, "Applying…", NULL);
         tg_ui_present(ui);

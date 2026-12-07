@@ -360,7 +360,10 @@ is saved to `config/<id>.conf` as it changes and its mod notices the change itse
 Apply; only pages with such settings have an Apply bar. On closing, the console requests a UI
 reload (`run/reload.req`) if a staged write required one. System acts on tinkerglass itself: reboot the goggles, stop
 the mods until the next power-on (`run/stop.req`), and turn tinkerglass off for good (the kill
-switch, `state/disabled`, then the same stop). All three end the app; the session does the rest.
+switch, `state/disabled`, then the same stop). Each ends the app once its request is written; the session
+does the rest. A request that cannot be written keeps the console open with a red note: a Turn off
+whose stop failed says so and can be retried, one whose marker failed stops the mods and says
+they still start at power-on.
 
 The console caches bounded log tails by inode, size and modification time. An unchanged poll
 doesn't parse the logs or repaint the pane. Stock-UI pills use a separate worker: it samples
