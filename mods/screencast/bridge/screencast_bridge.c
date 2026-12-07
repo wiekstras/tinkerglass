@@ -709,6 +709,7 @@ static void stream_http(const char *req, size_t reqn) {
     int gen = atomic_load(&g_sh->ctl_gen);
     stream_announce(enc);
     if (!bad) vlog("browser: casting %s, %s", enc ? "our encoded picture" : "the liveview stream", hevc ? "HEVC" : "H.264");
+    if (!bad && g_kid_cast && g_slot >= 0) atomic_store(&g_kid_cast[g_slot], 1);
     while (!bad && !atomic_load(&g_stop)) {
         if (web_gone()) break;
         follow_control(&gen);
@@ -1072,10 +1073,9 @@ static const char *data_dir(void) {
     return d && *d ? d : TG_PATH_DATA "/screencast";
 }
 
-/* once per bridge; 0 when the CA and certificate are ready */
 static int tls_start(const net_link_t *link) {
-    static int ready;
-    if (ready) return 0;
+    static char issued[INET_ADDRSTRLEN];
+    if (!strcmp(issued, link->ip)) return 0;
     struct in_addr a;
     char err[200], fp[TLS_FINGERPRINT_HEX];
     if (inet_pton(AF_INET, link->ip, &a) != 1) {
@@ -1090,7 +1090,7 @@ static int tls_start(const net_link_t *link) {
     }
     tls_ca_fingerprint(&g_tls_server.ca, fp);
     vlog("https: %s CA, SHA-256 %s, certificate for %s", created ? "new" : "saved", fp, link->ip);
-    ready = 1;
+    snprintf(issued, sizeof issued, "%s", link->ip);
     return 0;
 }
 
@@ -1161,6 +1161,7 @@ static const char *const LISTENER[CAST_LISTENERS] = { "stream (TCP)", "discovery
  * go on. at[k]: the port listener k was last set to. The TCP listeners take the link's address only; discovery
  * binds all addresses (a directed broadcast reaches only those) and answers on the link's interface. */
 static void relisten(int *lis, int *at, const net_link_t *link) {
+    static char last[CAST_LISTENERS][200];
     cast_cfg_t c;
     cast_config(&c);
     for (int k = 0; k < CAST_LISTENERS; k++) {
@@ -1170,16 +1171,70 @@ static void relisten(int *lis, int *at, const net_link_t *link) {
         lis[k] = -1;
         at[k] = port;
         char msg[200];
+        int e = 0;
         snprintf(msg, sizeof msg, "%s", port ? "no certificate" : "off");
-        if (port && (k != CAST_HTTPS || tls_start(link) == 0))
+        if (port && (k != CAST_HTTPS || tls_start(link) == 0)) {
             lis[k] = k == CAST_DISCOVERY ? net_discovery_open(port, msg, sizeof msg) : net_listen(link->ip, port, msg, sizeof msg);
+            e = errno;
+        }
         if (k == CAST_HTTPS) {
             g_tls_up = lis[k] >= 0;
             g_tls_port = port;
         }
-        if (lis[k] >= 0) vlog("%s on port %d", LISTENER[k], port);
-        else vlog("%s: %s", LISTENER[k], msg);
+        if (lis[k] >= 0) {
+            vlog("%s on port %d", LISTENER[k], port);
+            last[k][0] = 0;
+        } else if (strcmp(msg, last[k])) {
+            vlog("%s: %s", LISTENER[k], msg);
+            snprintf(last[k], sizeof last[k], "%s", msg);
+        }
+        if (lis[k] < 0 && e == EADDRNOTAVAIL && k != CAST_HTTPS) at[k] = -1;
     }
+}
+
+static void net_note(const char *text) {
+    FILE *f = fopen(tmp_path("net"), "we");
+    if (!f) return;
+    fprintf(f, "%s\n", text);
+    fclose(f);
+}
+
+static void net_note_listening(const int *lis, const net_link_t *link) {
+    char t[64];
+    snprintf(t, sizeof t, "%s%s", lis[CAST_STREAM] >= 0 ? "" : "cannot listen on ", link->ip);
+    net_note(t);
+}
+
+static void link_follow(net_link_t *link, int *lis, int *at, unsigned *ifindex, int *waiting) {
+    net_link_t now;
+    if (!net_link_now(&now)) {
+        if (!*waiting) {
+            vlog("the network link is down: waiting for it to come up again");
+            net_note("no network: waiting for it");
+        }
+        *waiting = 1;
+        return;
+    }
+    if (!strcmp(now.holder, link->holder) && !strcmp(now.ip, link->ip)) {
+        if (lis[CAST_STREAM] < 0) {
+            relisten(lis, at, link);
+            if (lis[CAST_STREAM] >= 0) net_note_listening(lis, link);
+        }
+        if (*waiting) net_note_listening(lis, link);
+        *waiting = 0;
+        return;
+    }
+    *waiting = 0;
+    vlog("the network link changed: %s %s, interface %s, address %s", now.link, now.mode, now.ifname, now.ip);
+    for (int k = 0; k < CAST_LISTENERS; k++)
+        if (k != CAST_DISCOVERY) {
+            if (lis[k] >= 0) close(lis[k]);
+            lis[k] = at[k] = -1;
+        }
+    *link = now;
+    *ifindex = if_nametoindex(link->ifname);
+    relisten(lis, at, link);
+    net_note_listening(lis, link);
 }
 
 static int serve_net(void) {
@@ -1194,7 +1249,6 @@ static int serve_net(void) {
         }
         return g_exit ? 0 : 1;
     }
-    /* the link is still ours only while the holder is the one the bridge before the re-execution got */
     if (g_reexec_link && !strcmp(g_reexec_holder, link.holder)) link.changed = 1;
     else if (g_reexec_link && !link.changed) vlog("the network link was replaced meanwhile: not taking it down");
     vlog("%s %s%s, interface %s, address %s", link.link, link.mode, link.changed ? " (brought up here)" : " (was up)", link.ifname, link.ip);
@@ -1210,11 +1264,10 @@ static int serve_net(void) {
         link_release(&cfg, &link);
         return 1;
     }
-    /* a session process marks its slot once it casts: only a watching PC, a streaming viewer (activity_us) or a
-     * well-formed discovery request on the link keeps the bridge (and a link it brought up) from the idle exit */
     void *shared = mmap(NULL, MAX_KIDS * sizeof *g_kid_cast, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     g_kid_cast = shared == MAP_FAILED ? NULL : shared;
     ready_write();
+    net_note_listening(lis, &link);
 
     sigset_t block, unblocked;
     sigemptyset(&block);
@@ -1228,9 +1281,24 @@ static int serve_net(void) {
     sigprocmask(SIG_BLOCK, &block, &unblocked);
     uint64_t active = now_us();
     int rc = 0;
+    int viewers = -1, waiting = 0, seen_fps = -1;
+    unsigned seen_kbit = 0;
     while (!g_exit) {
         reap_kids();
-        if (kids_casting()) active = now_us();
+        int nv = kids_casting();
+        if (nv) active = now_us();
+        int fps = nv ? atomic_load(&g_sh->fps) : 0;
+        unsigned kbit = nv ? atomic_load(&g_sh->kbit_s) : 0;
+        if (nv != viewers || fps != seen_fps || kbit != seen_kbit) {
+            viewers = nv;
+            seen_fps = fps;
+            seen_kbit = kbit;
+            FILE *vf = fopen(tmp_path("viewers.tmp"), "we");
+            if (vf) {
+                fprintf(vf, "%d %d %u\n", nv, fps, kbit);
+                if (fclose(vf) == 0) rename(tmp_path("viewers.tmp"), tmp_path("viewers"));
+            }
+        }
         uint64_t seen = atomic_load(&g_sh->activity_us);
         if (seen > active) active = seen;
         sampler_poll();
@@ -1242,6 +1310,7 @@ static int serve_net(void) {
             vlog("no PC for %d s: leaving", NET_IDLE_S);
             break;
         }
+        link_follow(&link, lis, at, &ifindex, &waiting);
         relisten(lis, at, &link);
         struct pollfd pf[CAST_LISTENERS];
         for (int k = 0; k < CAST_LISTENERS; k++) pf[k] = (struct pollfd){ lis[k], POLLIN, 0 };
@@ -1286,6 +1355,8 @@ static int serve_net(void) {
         g_sampler = 0;
     }
     stop_kids();
+    unlink(tmp_path("viewers"));
+    unlink(tmp_path("net"));
     if (rc == RC_REEXEC) rc = reexec(&link);
     cast_config(&cfg);
     link_release(&cfg, &link);
@@ -1346,8 +1417,6 @@ int main(int argc, char **argv) {
         if (!prev) usleep(50000);
     }
     if (stop) {
-        /* the menu's "Stop Screen Cast and network" and tg screencast stop: a running bridge ends its streams and
-         * releases the encoder and DJI's channels (take_over), then the link goes down, whoever brought it up */
         fprintf(stderr, "[screencast] %s; taking the network down\n", stuck ? "the running Screen Cast bridge does not exit" : stopped ? "stopped the running Screen Cast bridge" : "no Screen Cast bridge was running");
         net_ask_down();
         return stuck;

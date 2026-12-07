@@ -27,7 +27,7 @@ tg screencast --source=drone --out=cam.nv12       # record; play with: ffplay -f
 tg screencast --tcp=7878            # serve 127.0.0.1:7878 to players (OBS, ffplay)
 tg screencast --out=lv.h264         # record; play with: ffplay -f h264 lv.h264
 tg screencast --stdout | ffmpeg -f h264 -i - -c copy lv.mp4
-tg screencast stop                  # as the menu's Stop Screen Cast and network
+tg screencast stop                  # Screen Cast off and the network down (the hidden menu entry)
 ```
 
 Or the Screen Cast panel in the web app (format "H.264 liveview", the default; "Drone camera"
@@ -182,20 +182,27 @@ binary by its real path (not `/proc/self/exe`, which would rename the process `e
 ## Over the network
 
 The link is the [Network mod](../network/README.md)'s (Screen Cast requires it). When its link is
-up, or its mode is `ap` or `join`, the menu entry asks it for the link (`network up`, which waits
+up, or its mode is `ap` or `join`, the Screen Cast switch (Tinkerglass, Controls) asks it for the link (`network up`, which waits
 for the address) and serves the same protocol as over USB (the wire format below, no new records)
-on TCP port `port` (47800) of the link's address instead of the USB interface. Choosing the menu
-entry again stops the bridge. After 30 minutes without a casting PC or a discovery request on the
+on TCP port `port` (47800) of the link's address instead of the USB interface. Switching it off
+stops the bridge; the switch shows on while the bridge in `bridge.pid` lives. After 30 minutes without a casting PC or a discovery request on the
 link the bridge exits. `tg screencast` without `--host` or `--discover` always starts the bridge
 for USB (`usb`). The settings `port`, `discovery`, `discovery_port` and `leave_up` are live: a
 running bridge reads them again each second and moves, opens or closes its listeners (sessions
 already open go on).
 
+The bridge follows the link: each second it reads the Network mod's state file, and when another link
+has replaced the one it got (a new mode or network applies at once, or the user turned Wi-Fi off and on)
+it moves its TCP listeners to the new address and answers discovery on the new interface; sessions on the
+old link end with it. While no link is up it waits for one (until the idle exit). The Network page shows
+the address it listens on, or why there is none (`net` in its run directory). A replacement was not
+brought up by the bridge, so it never takes that one down.
+
 When the bridge stops, a link that was already up is never taken down. A link it brought up itself
 follows `leave_up`: `auto` (the default) leaves a joined network up and takes a hotspot down, `on`
 leaves it, `off` takes it down; and only while that link is still the one it got (`network down
 --holder=`): a link the user took down and brought up again meanwhile stays up. The second menu
-entry, **Stop Screen Cast and network** (also
+entry, **Stop Screen Cast** (`"kind": "hidden"`: not on the goggles' list, for
 `tg screencast stop`), runs `screencast_bridge stop`: a running bridge is asked to exit (it ends its
 streams and releases the encoder and DJI's channels), then `network down` runs, whether or not Screen
 Cast brought the link up. It starts nothing. `tg stop` ends Screen Cast and the link too (tgd stops
@@ -238,7 +245,7 @@ browser on the network watches the bridge's own page (below).
 - **Ownership is lost on a crash**: the Network mod has a link up and its holder running before the
   bridge reads `changed=1`. A bridge killed in that window (or later, by SIGKILL) never releases
   the link, and the next bridge sees it as already up (`changed=0`) and leaves it up when it stops:
-  take it down with More → Network or `network down`.
+  take it down with Tinkerglass → Wi-Fi or `network down`.
 - Host tests: `test/net.test.ts` (discovery and the listener), `test/net_client.test.ts` (the PC
   side), `test/net_ask.test.ts` (asking the Network mod for the link and its signal, and Screen
   Cast's own settings, against the network program).

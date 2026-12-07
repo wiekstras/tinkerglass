@@ -30,6 +30,10 @@ int main(int argc, char **argv) {
         char out[1024];
         int rc = net_ask_signal(argc > 2 ? argv[2] : NULL, out, sizeof out);
         printf("rc=%d %s", rc, out);
+    } else if (!strcmp(argv[1], "now")) {
+        net_link_t l;
+        if (net_link_now(&l)) printf("now=1 link=%s mode=%s if=%s ip=%s changed=%d holder=%s\n", l.link, l.mode, l.ifname, l.ip, l.changed, l.holder);
+        else printf("now=0\n");
     } else return 2;
     return 0;
 }

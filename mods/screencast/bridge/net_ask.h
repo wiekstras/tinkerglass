@@ -33,5 +33,6 @@ int net_ask_release(const net_link_t *link);
 void net_ask_down(void);
 /* opens the goggles' Network page (`network page`) on its own, so the user sees why the link is not up */
 void net_ask_page(void);
+int net_link_now(net_link_t *link);
 
 #endif

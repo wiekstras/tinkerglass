@@ -71,6 +71,11 @@ static void tcp(void) {
     CHECK(net_listen("127.0.0.1", port, err, sizeof err) < 0 && errno == EADDRINUSE);
     CHECK(strstr(err, "cannot listen on TCP port") && strstr(err, "in use"));
     printf("port taken: reported\n");
+    CHECK(net_listen("192.0.2.1", port, err, sizeof err) < 0 && errno == EADDRNOTAVAIL);
+    int again = net_listen("127.0.0.1", 0, err, sizeof err);
+    CHECK(again >= 0);
+    close(again);
+    printf("address not assigned yet: EADDRNOTAVAIL, binds once it is\n");
     CHECK(net_listen(NULL, 70000, err, sizeof err) < 0 && !strcmp(err, "cannot listen on TCP port 70000: out of range"));
     CHECK(net_listen("x", 1, err, sizeof err) < 0 && !strcmp(err, "cannot listen on TCP port 1: bad address"));
     close(ls);

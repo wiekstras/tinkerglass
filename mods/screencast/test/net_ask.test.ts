@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { setTimeout as sleep } from "node:timers/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { linuxC } from "../../../host/testing.ts";
@@ -110,4 +111,32 @@ test("signal: the link's JSON from `network signal`, the viewer's address as --p
   const up = JSON.parse(g.ask("signal", "192.168.4.50").replace(/^rc=0 /, ""));
   assert.deepEqual([up.link, up.mode], ["wifi", "ap"]);
   g.ask("down");
+});
+
+test("the link now, from the state file: the one up reported; after a mode change the new holder and address; none while down", async () => {
+  const g = goggles("mode=ap\nssid=Home Net\npsk=hunter2hunter2\n");
+  writeFileSync(join(g.root, "dry/wpa_cli"), "wpa_state=COMPLETED\n");
+  assert.equal(g.ask("now"), "now=0");
+  const up = g.ask("up");
+  const holder = up.match(HOLDER)![1];
+  assert.equal(g.ask("now"), `now=1 link=wifi mode=ap if=wlan0 ip=192.168.4.1 changed=0 holder=${holder}`);
+  writeFileSync(join(g.root, "config/network.conf"), "mode=join\nssid=Home Net\npsk=hunter2hunter2\n");
+  let now = "";
+  for (let i = 0; i < 100 && !/mode=join/.test(now); i++) {
+    await sleep(50);
+    now = g.ask("now");
+  }
+  assert.match(now, /^now=1 link=wifi mode=join if=wlan0 ip=192\.168\.1\.50 changed=0 holder=\d+:\d+$/);
+  assert.notEqual(now.match(HOLDER)![1], holder);
+  g.ask("down");
+  assert.equal(g.ask("now"), "now=0");
+});
+
+test("a state file whose holder is gone is no link", () => {
+  const g = goggles("mode=ap\n");
+  mkdirSync(join(g.root, "run/network"), { recursive: true });
+  writeFileSync(join(g.root, "run/network/network.state"), "state=up\nlink=wifi\nmode=ap\npid=999999\nstart=5\ninterface=wlan0\naddress=192.168.4.1\n");
+  assert.equal(g.ask("now"), "now=0");
+  writeFileSync(join(g.root, "run/network/network.state"), `state=up\nlink=wifi\nmode=ap\npid=${process.pid}\nstart=5\ninterface=wlan0\naddress=192.168.4.1\n`);
+  assert.equal(g.ask("now"), "now=0");
 });
