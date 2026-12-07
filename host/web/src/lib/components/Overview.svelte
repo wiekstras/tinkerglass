@@ -13,6 +13,7 @@
   import type { Manifest } from "#core/manifest.ts";
   import { formatKb, sdCard, type SystemInfo } from "#core/sysinfo.ts";
   import { IS_DEV } from "#web/site.ts";
+  import { devPath } from "#core/contract.ts";
 
   const s = $derived(app.status);
   // lost: the page has no connection (what `s` says is the last sighting); the goggles keep going
@@ -56,6 +57,26 @@
     return () => { live = false; };
   });
   const sd = $derived(info ? sdCard(info.disks) : null);
+  let net = $state<Record<string, string> | null>(null);
+  let cast = $state<number[] | null>(null);
+  const kv = (t: string) => Object.fromEntries(t.split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+  $effect(() => {
+    const g = app.g;
+    if (!g || !app.running) { net = null; cast = null; return; }
+    let live = true;
+    const read = async () => {
+      const text = (p: Uint8Array | null) => (p ? new TextDecoder().decode(p) : null);
+      const n = text(await g.readFile(devPath("run", "network/network.state")).catch(() => null));
+      const c = text(await g.readFile(devPath("run", "screencast/viewers")).catch(() => null));
+      if (!live) return;
+      net = n ? kv(n) : {};
+      cast = c ? c.trim().split(/\s+/).map(Number) : null;
+    };
+    void read();
+    const t = setInterval(read, 3000);
+    return () => { live = false; clearInterval(t); };
+  });
+  const wifiUp = $derived(net?.state === "up");
   const titles = { running: "Mods are running", starting: "Mods are starting", paused: "Mods are paused", stopped: "Mods are stopped", lost: "Lost the goggles" };
 </script>
 
@@ -100,6 +121,14 @@
         {@const temp = (b.temp_c10 / 10).toFixed(1)}
         <span class="chip" class:warn={b.soc <= 15 && !b.charging}
           title="The goggles' own battery: {b.soc} %{b.charging ? ", charging" : ""}, {temp} °C (the pack's MCU report)"><Icon name={b.charging ? "bolt" : "goggles"} size={15} /> {b.soc} %{b.charging ? " · charging" : ""}</span>
+      {/if}
+      {#if net}
+        <span class="chip" class:warn={!wifiUp} title={wifiUp ? `${net.interface ?? ""} ${net.band ?? ""}` : "The goggles' Wi-Fi is down"}>
+          <Icon name={wifiUp ? "check" : "unlink"} size={15} />
+          {wifiUp ? `${net.mode === "ap" ? "Hosting" : "Joined"} ${net.ssid} · ${net.address}` : "Wi-Fi off"}</span>
+        <span class="chip" title="Screen Cast">
+          <Icon name={cast ? "play" : "stop"} size={15} />
+          {cast ? `Screen Cast · ${cast[0]} watching${cast[1] ? ` · ${cast[1]} fps, ${((cast[2] ?? 0) / 1000).toFixed(1)} Mbit/s` : ""}` : "Screen Cast off"}</span>
       {/if}
       {#if sd}
         {@const low = sd.freeKb < sd.totalKb * 0.05}

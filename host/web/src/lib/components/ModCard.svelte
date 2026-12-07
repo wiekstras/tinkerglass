@@ -33,10 +33,9 @@
   });
   const reload = $derived(!!manifest && needsReload(manifest, changed));
   const hasConfig = $derived(!!manifest?.config && Object.keys(manifest.config).length > 0);
-  const hasManual = $derived(fields.some(([, f]) => !f.live));
   const hasData = $derived(!!manifest?.data && Object.keys(manifest.data).length > 0);
   const saveMode = $derived<"dirty" | "manual" | "auto" | "session">(
-    dirty ? "dirty" : hasManual ? "manual" : hasConfig || hasData ? "auto" : "session",
+    dirty ? "dirty" : hasConfig ? "manual" : hasData ? "auto" : "session",
   );
   // a save of this mod just finished: the pill says "Saved" in place for a moment (no extra row)
   const justSaved = $derived(app.savedFor === id);
@@ -45,15 +44,9 @@
   // as the goggles store them (they check each value against the installed schema)
   const stored = (v: Value) => (typeof v === "boolean" ? (v ? "1" : "0") : String(v));
   const only = (keys: string[]) => Object.fromEntries(keys.map((k) => [k, stored(values[k])]));
-  // a live setting (the mod picks it up by itself) is saved at once, on its own; the others wait
-  // for Save. Each save sends only its keys: the goggles merge them with the rest.
   const edit = (key: string, v: Value, commit = true) => {
     values[key] = v;
-    if (manifest?.config?.[key]?.live) {
-      if (!commit) return;
-      changed = changed.filter((k) => k !== key);
-      void app.setConfig(id, only([key]));
-    } else if (!changed.includes(key)) changed = [...changed, key];
+    if (commit && !changed.includes(key)) changed = [...changed, key];
   };
   const save = () => {
     const keys = changed;
@@ -102,13 +95,13 @@
     </div>
     <div class="save-pill">
       {#if saveMode === "dirty"}
-        <span class="pill warn">Unsaved changes</span>
+        <span class="pill warn">Not applied</span>
       {:else if justSaved}
         <span class="pill ok"><Icon name="check" size={14} /> Saved</span>
       {:else if saveMode === "auto"}
-        <span class="pill ok">Auto-saves</span>
+        <span class="pill ok">Saves at once</span>
       {:else if saveMode === "manual"}
-        <span class="pill idle">Manual save</span>
+        <span class="pill idle">Apply to save</span>
       {:else}
         <span class="pill idle">Session only</span>
       {/if}
@@ -150,10 +143,10 @@
 
       {#if dirty}
         <div class="save-bar dirty">
-          <span class="small">You have unsaved changes.{reload ? " Saving restarts the mods." : ""}</span>
+          <span class="small">Not applied yet.{reload ? " Applying restarts the mods." : ""}</span>
           <div class="row">
             <button type="button" class="ghost" onclick={discard} disabled={!!app.busy}>Discard</button>
-            <button class="primary" disabled={!!app.busy}>{reload ? "Save and restart mods" : "Save"}</button>
+            <button class="primary" disabled={!!app.busy}>{reload ? "Apply and restart mods" : "Apply"}</button>
           </div>
         </div>
       {/if}
@@ -172,9 +165,9 @@
   {#if saveMode === "auto" || (saveMode === "manual" && !dirty)}
     <p class="small muted save-hint">
       {#if saveMode === "auto"}
-        Changes apply and save to the goggles immediately.
+        Uploads save at once.
       {:else}
-        Changes are saved only when you click Save.
+        Changes wait for Apply.
       {/if}
     </p>
   {/if}
