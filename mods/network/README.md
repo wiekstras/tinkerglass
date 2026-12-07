@@ -23,15 +23,18 @@ a link instead of running radio code themselves.
 
 | Key | Default | |
 |---|---|---|
-| `mode` | `off` | what More → Network and a consumer's plain `network up` bring up: `off`, `ap`, `join` |
+| `mode` | `off` | what Tinkerglass → Wi-Fi and a consumer's plain `network up` bring up: `off`, `ap`, `join` |
 | `ssid` | `tinkerglass` | 1 to 32 bytes, no quotes, backslashes or control characters |
 | `psk` | `tinkerglass` | a secret setting: empty (open) or 8 to 63 printable ASCII characters, same exclusions |
 | `channel` | `6` | `ap` only: the 2.4 GHz channel, 1 to 13; used while `channel_5g` is `off` |
 | `channel_5g` | `off` | `ap` only: `off`, or `36`, `40`, `44`, `48` to host on 5 GHz instead (needs `country`) |
 | `band` | `auto` | where the radio may scan, join and host: `auto`, `5low`, `5`, `24` (below) |
 | `country` | empty | `ap` on 5 GHz only: two capitals (`US`, `DE`, `JP` …), the regulatory domain hostapd uses |
+| `status_icons` | `all` | the network, Screen Cast and hotspot-device icons by DJI's readouts (core.display): `all` (grey when off), `active` (only those that are on), `off` |
 
-They apply the next time the link comes up. `tg network` and the panel check them as the program
+They apply at once: while a link is up, its holder sees a change of the mode or of the settings that
+mode uses, takes the link down and runs `up` again (mode `off`: it stays down); a link that is down
+uses them when it next comes up. `tg network` and the panel check them as the program
 does ([web/settings.ts](web/settings.ts)) and save nothing it would refuse; `tg config network` hides
 the password unless `--show-secrets`. The goggles' settings app has the mode, the channels and the
 band, not the name, password or country. 5 GHz is a separate enum because the settings app shows at
@@ -86,7 +89,7 @@ network down --holder=PID:START   take it down only if that holder (as `up` prin
 network status [--json]
 network signal [--json] [--peer IP]   the link's signal strength, as JSON
 network toggle                    down when up, else up
-network page                      the goggles' Network page (More → Network)
+network page                      the goggles' Wi-Fi page (Tinkerglass → Wi-Fi)
 ```
 
 Run it with the environment of a mod's program (`TG_RUN_DIR` = `$TG_RUN_ROOT/network`,
@@ -99,10 +102,13 @@ the interface has its address (a hotspot in under a second, a join in 4 to 8 s; 
 associate, 15 s for DHCP, each command at its limit) and leaves one process named `network` behind,
 the **holder**, whose pid and start time are in the state file. The holder takes the link down on
 SIGTERM (`network down`, or `tgd` stopping the session, which stops every program of the install
-area), when hostapd (and dnsmasq for `ap`) or wpa_supplicant is gone, or when a joined network
-moves outside `band`; before it does, it marks the state `stopping`, and an `up` meanwhile waits
-for the teardown and brings the link up again. SIGTERM to `up` while it brings the link up undoes
-whatever it started.
+area), when hostapd (and dnsmasq for `ap`) or wpa_supplicant is gone, when a joined network
+moves outside `band`, or when the settings it came up with change (it reads them every
+`network.hold_poll_ms`; a mode named on `up`'s command line is not a change). Before it does, it marks
+the state `stopping`, and an `up` meanwhile waits for the teardown and brings the link up again.
+After a settings change it runs `network up` itself unless the mode is now `off`: the new link has a
+new holder, so a consumer's `down --holder` leaves it alone. SIGTERM to `up` while it brings the link
+up undoes whatever it started.
 
 `down --holder=PID:START` checks the holder under the same lock `up` and `down` take: when the
 link is held by exactly that process (pid and start time), it is taken down and stdout is
@@ -122,10 +128,16 @@ saved settings cannot work, or a likely mistake such as `join` with the hotspot'
 dnsmasq lease) and `screencast` (its bridge runs). The password is never printed or stored in the
 state.
 
-More → Network opens `network page`: a live view of the same summary, refreshed every 1.5 s, whose
-first row brings the link up or down by running this program by its real path (not
-`/proc/self/exe`: the holder must be named `network`). Screen Cast opens it when its `network up`
-fails, so the reason is on the goggles.
+Tinkerglass → Wi-Fi (the Tinkerglass screen in More) opens `network page`: the one place on the
+goggles that turns the link on and off. Refreshed every 1.5 s: a status section (Wi-Fi: a dot green
+up, amber starting or stopping, red failed, grey off; Screen Cast and its viewers, read-only), a
+Wi-Fi switch that brings the link up or down by running this program by its real path (not
+`/proc/self/exe`: the holder must be named `network`; read-only while the mode is `off` or the link
+is starting or stopping), a Mode picker (off, hotspot, join; saved at once, the holder follows it),
+and the link's details while it is up. Screen Cast is switched in the Tinkerglass list, not here.
+Screen Cast opens this page when its `network up` fails, so the reason is on the goggles. One page
+runs at a time (`page.lock` in the run directory): a second one would get no popup and open full
+screen over the first, both acting on the same buttons, so the newer one ends the older one first.
 
 `signal` always prints one JSON object (`--json` is accepted and changes nothing): `link`, `mode`,
 the band fields, `rssi_dbm`, `link_mbps` and `signal_error`. A joined link reads `wpa_cli
@@ -136,7 +148,7 @@ driver gives hostapd no `signal=` per station and `/proc/net/wireless` has no ro
 hotspot answers `rssi_dbm: null` with `signal_error: "no signal reading"`. The link down is an
 answer (`signal_error: "the link is down"`, exit 0), not a failure. A hotspot whose `hostapd_cli
 status` gives no `freq` reports the channel of the `hostapd.conf` it was started with, not the
-settings (they apply at the next bring-up).
+settings (the holder brings it up again with those within a second).
 
 ### State file `$TG_RUN_ROOT/network/network.state`
 

@@ -216,15 +216,38 @@ static int holder_release(const state_t *me) {
     }
 }
 
-static void hold(const state_t *me, const net_link_t *link, const net_cfg_t *cfg) {
+static void up_again(void) {
+    char self[NET_PATH_MAX];
+    ssize_t len = readlink("/proc/self/exe", self, sizeof self - 1);
+    if (len <= 0) {
+        say("cannot bring the link up with the new settings: %s", strerror(errno));
+        return;
+    }
+    self[len] = 0;
+    if (fork() == 0) {
+        execl(self, TG_NETWORK_MOD, "up", (char *)NULL);
+        _exit(127);
+    }
+}
+
+static void hold(const state_t *me, const net_link_t *link, const net_cfg_t *cfg, const net_cfg_t *asked) {
     sys_stop_on(&g_stop);
     long long next = sys_ms() + TG_NETWORK_HOLD_POLL_MS;
+    net_cfg_t now = *asked;
+    int changed = 0;
     while (!g_stop) {
         sys_nap(200);
         if (g_stop || sys_ms() < next) continue;
         next = sys_ms() + TG_NETWORK_HOLD_POLL_MS;
         state_t cur;
         if (!state_names(me, &cur)) _exit(0);
+        net_config(&now);
+        if (!net_cfg_same(asked, &now)) {
+            say("%s %s: the settings changed (mode %s), taking it down%s", me->link, me->mode, mode_name(now.mode),
+                now.mode == NET_OFF ? "" : " to bring it up with them");
+            changed = 1;
+            break;
+        }
         char why[160];
         if (!link->alive(cfg, why, sizeof why)) {
             say("%s %s: %s, taking it down", me->link, me->mode, why);
@@ -236,6 +259,7 @@ static void hold(const state_t *me, const net_link_t *link, const net_cfg_t *cfg
         link->down();
         state_t cur;
         if (state_names(me, &cur)) state_remove();
+        if (changed && !g_stop && now.mode != NET_OFF) up_again();
     }
     _exit(0);
 }
@@ -278,7 +302,6 @@ static void handoff_lost(pid_t child, const state_t *starter, const net_link_t *
     close(lock);
 }
 
-/* 0 and the state printed; 1 failed; 3 the mode is off */
 static int up_once(const char *want) {
     net_cfg_t cfg;
     state_t s;
@@ -319,7 +342,8 @@ static int up_once(const char *want) {
             return EXIT_FAIL;
         }
         net_config(&cfg);
-        if (want) cfg.mode = mode_parse(want);
+        const net_cfg_t asked = cfg;
+        if (want) net_config_mode(&cfg, mode_parse(want));
         const net_link_t *link = link_of(cfg.mode);
         if (!link) {
             close(lock);
@@ -354,8 +378,6 @@ static int up_once(const char *want) {
         snprintf(mine.ifname, sizeof mine.ifname, "%s", addr.ifname);
         snprintf(mine.address, sizeof mine.address, "%s", addr.ip);
         mine.kind = ST_UP;
-        /* From here a stop must reach whoever holds the link: block it, so it is neither lost in the fork nor
-         * missed between the check and the handoff, and act on it once the holder runs. */
         sigset_t stopsig, before;
         sigemptyset(&stopsig);
         sigaddset(&stopsig, SIGTERM);
@@ -391,15 +413,13 @@ static int up_once(const char *want) {
             }
             mine.pid = getpid();
             mine.start = proc_start("/proc", getpid());
-            /* the answer is the holder's start time, 0 when it undid the link */
             unsigned long long ack = mine.start && handoff(&mine, &starter, link) == 0 ? mine.start : 0;
             if (!mine.start) link->down();
             if (write(pfd[1], &ack, sizeof ack) < 0) {}
             close(pfd[1]);
             if (!ack) _exit(1);
-            /* a stop that arrived since the fork is delivered here and ends hold() at once */
             sigprocmask(SIG_SETMASK, &before, NULL);
-            hold(&mine, link, &cfg);
+            hold(&mine, link, &cfg, &asked);
         }
         close(pfd[1]);
         unsigned long long holder = 0;
@@ -411,9 +431,9 @@ static int up_once(const char *want) {
             say("the process that holds the link up did not start");
             return EXIT_FAIL;
         }
-        sigprocmask(SIG_SETMASK, &before, NULL);       /* a stop that came meanwhile is delivered now */
+        sigprocmask(SIG_SETMASK, &before, NULL);
         if (g_stop) {
-            kill(pid, SIGTERM);        /* the holder takes the link down; wait for it so nothing is left behind */
+            kill(pid, SIGTERM);
             for (long long end = sys_ms() + TG_NETWORK_STOP_WAIT_MS; sys_ms() < end && waitpid(pid, NULL, WNOHANG) == 0;) usleep(50000);
             say("stopped while the link came up");
             return EXIT_FAIL;

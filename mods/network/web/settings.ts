@@ -10,13 +10,15 @@ export type Band = "auto" | "5low" | "5" | "24";
 export const BANDS: readonly Band[] = ["auto", "5low", "5", "24"];
 
 /** The settings, named as their config keys. */
-export const FIELDS = ["mode", "ssid", "psk", "channel", "channel_5g", "band", "country"] as const;
+export const FIELDS = ["mode", "ssid", "psk", "ap_ssid", "ap_psk", "channel", "channel_5g", "band", "country"] as const;
 export type Field = (typeof FIELDS)[number];
 
 export interface Network {
   mode: Mode;
   ssid: string;
   psk: string;
+  ap_ssid: string;
+  ap_psk: string;
   /** The hotspot's 2.4 GHz channel, used while `channel_5g` is "off". */
   channel: number;
   /** "off" or a 5 GHz channel the hotspot uses instead of `channel`. */
@@ -30,7 +32,7 @@ const c = manifest.config;
 /** channel_5g's choices: "off" and the 5 GHz channels. */
 export const CHANNELS_5G: readonly string[] = c.channel_5g.options;
 export const DEFAULTS: Network = {
-  mode: c.mode.default as Mode, ssid: c.ssid.default, psk: c.psk.default, channel: c.channel.default,
+  mode: c.mode.default as Mode, ssid: c.ssid.default, psk: c.psk.default, ap_ssid: c.ap_ssid.default, ap_psk: c.ap_psk.default, channel: c.channel.default,
   channel_5g: c.channel_5g.default, band: c.band.default as Band, country: c.country.default,
 };
 /** The goggles' address on their own hotspot. */
@@ -73,12 +75,15 @@ export function invalid(field: Field, value: string): string | null {
   switch (field) {
     case "mode":
       return MODES.includes(value as Mode) ? null : "must be off, ap or join";
-    case "ssid": {
+    case "ssid":
+    case "ap_ssid": {
       const n = utf8.encode(value).length;
+      if (field === "ssid" && n === 0) return null;
       if (n < 1 || n > LIMITS.ssidMax) return `must be 1 to ${LIMITS.ssidMax} bytes${n ? ` (this is ${n})` : ""}`;
       return badText(value, false) ? "cannot contain quotes, backslashes or control characters" : null;
     }
     case "psk":
+    case "ap_psk":
       if (badText(value, true)) return "cannot contain quotes, backslashes, control or non-ASCII characters";
       return value.length && (value.length < LIMITS.pskMin || value.length > LIMITS.pskMax)
         ? `must be empty (an open network) or ${LIMITS.pskMin} to ${LIMITS.pskMax} characters (this is ${value.length})` : null;
@@ -101,6 +106,8 @@ export function fromConfig(cfg: Record<string, string>): Network {
     mode: MODES.includes(cfg.mode as Mode) ? (cfg.mode as Mode) : DEFAULTS.mode,
     ssid: cfg.ssid ?? DEFAULTS.ssid,
     psk: cfg.psk ?? DEFAULTS.psk,
+    ap_ssid: cfg.ap_ssid ?? DEFAULTS.ap_ssid,
+    ap_psk: cfg.ap_psk ?? DEFAULTS.ap_psk,
     channel: Math.min(Math.max(ch, LIMITS.channelMin), LIMITS.channelMax),
     channel_5g: CHANNELS_5G.includes(cfg.channel_5g ?? "") ? cfg.channel_5g! : DEFAULTS.channel_5g,
     band: BANDS.includes(cfg.band as Band) ? (cfg.band as Band) : DEFAULTS.band,
@@ -133,4 +140,4 @@ export function problems(n: Partial<Network>): Partial<Record<Field, string>> {
 
 export type PskState = "default" | "open" | "set";
 /** The password without showing it: the public default, none (an open network), or one of the user's. */
-export const pskState = (psk: string): PskState => (psk === DEFAULTS.psk ? "default" : psk ? "set" : "open");
+export const pskState = (psk: string): PskState => (psk === DEFAULTS.ap_psk ? "default" : psk ? "set" : "open");

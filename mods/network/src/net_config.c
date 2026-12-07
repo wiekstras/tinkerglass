@@ -57,21 +57,34 @@ const char *mode_name(net_mode_t m) { return m == NET_AP ? "ap" : m == NET_JOIN 
 
 net_mode_t mode_parse(const char *s) { return !strcmp(s, "ap") ? NET_AP : !strcmp(s, "join") ? NET_JOIN : NET_OFF; }
 
+void net_config_mode(net_cfg_t *c, net_mode_t mode) {
+    char path[NET_PATH_MAX], text[CONFIG_MAX];
+    const char *env = getenv("TG_CONFIG_FILE");
+    if (env && *env) snprintf(path, sizeof path, "%s", env);
+    else sys_path(path, sizeof path, "%s/" TG_NETWORK_MOD ".conf", TG_PATH_CONFIG);
+    text[0] = 0;
+    sys_read(path, text, sizeof text);
+    c->mode = mode;
+    int ap = mode == NET_AP;
+    snprintf(c->ssid, sizeof c->ssid, "%s", ap ? DEFAULT_SSID : "");
+    snprintf(c->psk, sizeof c->psk, "%s", ap ? DEFAULT_PSK : "");
+    cfg_value(text, ap ? "ap_ssid" : "ssid", c->ssid, sizeof c->ssid);
+    cfg_value(text, ap ? "ap_psk" : "psk", c->psk, sizeof c->psk);
+}
+
 void net_config(net_cfg_t *c) {
     memset(c, 0, sizeof *c);
     c->mode = NET_OFF;
-    snprintf(c->ssid, sizeof c->ssid, "%s", DEFAULT_SSID);
-    snprintf(c->psk, sizeof c->psk, "%s", DEFAULT_PSK);
     c->channel = DEFAULT_CHANNEL;
 
     char path[NET_PATH_MAX], text[CONFIG_MAX], v[128];
     const char *env = getenv("TG_CONFIG_FILE");
     if (env && *env) snprintf(path, sizeof path, "%s", env);
     else sys_path(path, sizeof path, "%s/" TG_NETWORK_MOD ".conf", TG_PATH_CONFIG);
-    if (sys_read(path, text, sizeof text) < 0) return;
+    text[0] = 0;
+    sys_read(path, text, sizeof text);
     if (cfg_value(text, "mode", v, sizeof v)) c->mode = mode_parse(v);
-    cfg_value(text, "ssid", c->ssid, sizeof c->ssid);
-    cfg_value(text, "psk", c->psk, sizeof c->psk);
+    net_config_mode(c, c->mode);
     if (cfg_value(text, "channel", v, sizeof v)) c->channel = channel_or(v, c->channel);
     /* 5 GHz replaces the 2.4 GHz channel; "off" or anything else keeps it */
     if (cfg_value(text, "channel_5g", v, sizeof v) && is_5g((int)number(v))) c->channel = (int)number(v);
@@ -105,10 +118,14 @@ int net_cfg_check(const net_cfg_t *c, char *err, size_t n) {
     return 0;
 }
 
+int net_cfg_same(const net_cfg_t *a, const net_cfg_t *b) {
+    if (a->mode != b->mode || strcmp(a->ssid, b->ssid) || strcmp(a->psk, b->psk) || a->band != b->band) return 0;
+    return a->mode != NET_AP || (a->channel == b->channel && !strcmp(a->country, b->country));
+}
+
 void net_cfg_problem(const net_cfg_t *c, char *out, size_t n) {
     out[0] = 0;
     if (c->mode == NET_OFF) return;
-    if (net_cfg_check(c, out, n) < 0) return;
-    if (c->mode == NET_JOIN && !strcmp(c->ssid, DEFAULT_SSID))
-        snprintf(out, n, "join looks for \"%s\", the hotspot's own name: set Wi-Fi name and password", c->ssid);
+    if (c->mode == NET_JOIN && !*c->ssid) { snprintf(out, n, "set the network to join"); return; }
+    net_cfg_check(c, out, n);
 }

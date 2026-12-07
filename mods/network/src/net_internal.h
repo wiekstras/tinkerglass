@@ -69,8 +69,10 @@ static inline int wifi_dry_run(void) { return 0; }
 int net_cli(int argc, char **argv);
 
 /* net_config.c: $TG_CONFIG_FILE (config/network.conf); a missing or malformed value keeps the default */
+void net_config_mode(net_cfg_t *c, net_mode_t mode);
 void net_config(net_cfg_t *c);
 int net_cfg_check(const net_cfg_t *c, char *err, size_t n);
+int net_cfg_same(const net_cfg_t *a, const net_cfg_t *b);
 /* key's value in key=value text (the first line of it); 1 when there */
 int cfg_value(const char *text, const char *key, char *out, size_t n);
 
@@ -165,6 +167,7 @@ int poll_span(const char *text, int *mhz, int *lo, int *hi);
 /* what the goggles' Network page and `status --json` show: the link now, the settings and what is wrong */
 #define NET_CLIENTS_MAX 8
 #define NET_FAILURE_FILE "failure"   /* in the run dir: why the last `up` failed or its link went away */
+#define NET_PAGE_LOCK_FILE "page.lock"
 typedef struct {
     const char *state;          /* down, starting, up, stopping */
     char link[16], mode[8], ifname[IFNAMSIZ], address[INET_ADDRSTRLEN], ssid[64];

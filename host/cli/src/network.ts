@@ -13,7 +13,7 @@ export function networkChanges(flags: Map<string, string | true>): Partial<Netwo
   for (const field of FIELDS) {
     const v = flags.get(field);
     if (v === undefined) continue;
-    if (v === true) throw new Error(field === "psk" ? "--psk needs a value: --psk=PASSWORD, or --psk= for an open network" : `--${field} needs a value`);
+    if (v === true) throw new Error(field === "psk" || field === "ap_psk" ? "--psk needs a value: --psk=PASSWORD, or --psk= for an open network" : `--${field} needs a value`);
     const why = invalid(field, v);
     if (why) throw new Error(`--${field} ${why}`);
     if (field === "mode") out.mode = v as Mode;
@@ -25,7 +25,7 @@ export function networkChanges(flags: Map<string, string | true>): Partial<Netwo
 }
 
 const MODE: Record<Mode, string> = {
-  off: "off: nothing is brought up (Screen Cast uses USB, or a link that is still up)",
+  off: "off: nothing is brought up, and a link that is up goes down (Screen Cast uses USB)",
   ap: "ap: the goggles' own Wi-Fi hotspot",
   join: "join: the goggles join a Wi-Fi network",
 };
@@ -41,8 +41,10 @@ const PSK = { default: "the public default: change it (--psk=PASSWORD)", open: "
 export function networkText(n: Network, showPsk: boolean): string {
   const lines = [
     `mode:      ${MODE[n.mode]}`,
-    `name:      ${n.ssid}`,
-    `password:  ${showPsk ? (n.psk || "(none: an open network)") : PSK[pskState(n.psk)]}`,
+    `join:      ${n.ssid || "(not set: --ssid=NAME)"}`,
+    `join pass: ${showPsk ? (n.psk || "(none)") : n.psk ? "set" : "none"}`,
+    `hotspot:   ${n.ap_ssid}`,
+    `hot. pass: ${showPsk ? (n.ap_psk || "(none: an open network)") : PSK[pskState(n.ap_psk)]}`,
     `channel:   ${apChannel(n)} (${n.channel_5g === "off" ? "2.4 GHz" : "5 GHz, --channel_5g"}, hotspot only)`,
     `band:      ${BAND[n.band]}`,
     `country:   ${n.country || "not set (a 5 GHz hotspot needs it: --country=US, DE, JP …)"}`,
@@ -51,7 +53,7 @@ export function networkText(n: Network, showPsk: boolean): string {
   else if (n.mode === "join") lines.push("address:   given by the network's DHCP");
   for (const [f, why] of Object.entries(problems(n))) lines.push(`warning: the network program refuses the stored --${f}: it ${why}`);
   lines.push(
-    "More → Network on the goggles brings it up and down; Screen Cast brings it up itself when the mode is not off.",
+    "Tinkerglass → Wi-Fi on the goggles brings it up and down; Screen Cast brings it up itself when the mode is not off. A change applies at once: a link that is up comes up again with it.",
     n.mode === "off" ? "watch:     tg screencast (USB)" : "watch:     tg screencast --discover, or --host=ADDRESS",
   );
   return lines.join("\n");
@@ -59,8 +61,8 @@ export function networkText(n: Network, showPsk: boolean): string {
 
 /** For --json: the password's state, its value only with `showPsk`. */
 export function networkJson(n: Network, showPsk: boolean) {
-  const { psk, ...rest } = n;
-  return { ...rest, pskState: pskState(psk), ...(showPsk ? { psk } : {}), address: n.mode === "ap" ? AP_ADDRESS : null, problems: problems(n) };
+  const { psk, ap_psk, ...rest } = n;
+  return { ...rest, pskState: pskState(ap_psk), ...(showPsk ? { psk, ap_psk } : {}), address: n.mode === "ap" ? AP_ADDRESS : null, problems: problems(n) };
 }
 
-export const NETWORK_USAGE = `tg network [--mode=${MODES.join("|")}] [--ssid=NAME] [--psk=PASSWORD] [--channel=${LIMITS.channelMin}..${LIMITS.channelMax}] [--channel_5g=${CHANNELS_5G.join("|")}] [--band=${BANDS.join("|")}] [--country=CC] [--show-psk]`;
+export const NETWORK_USAGE = `tg network [--mode=${MODES.join("|")}] [--ssid=JOIN_NAME] [--psk=JOIN_PASSWORD] [--ap_ssid=HOTSPOT_NAME] [--ap_psk=HOTSPOT_PASSWORD] [--channel=${LIMITS.channelMin}..${LIMITS.channelMax}] [--channel_5g=${CHANNELS_5G.join("|")}] [--band=${BANDS.join("|")}] [--country=CC] [--show-psk]`;

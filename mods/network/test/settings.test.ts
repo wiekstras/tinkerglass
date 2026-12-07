@@ -10,7 +10,8 @@ test("the name is 1 to 32 bytes of UTF-8, not characters", () => {
   assert.equal(invalid("ssid", "é".repeat(16)), null);                // 32 bytes
   assert.match(invalid("ssid", `${"é".repeat(16)}a`)!, /this is 33/);  // 17 characters, 33 bytes
   assert.match(invalid("ssid", "日本語".repeat(4))!, /this is 36/);
-  assert.match(invalid("ssid", "")!, /1 to 32 bytes/);
+  assert.match(invalid("ap_ssid", "")!, /1 to 32 bytes/);
+  assert.equal(invalid("ssid", ""), null);
   assert.equal(invalid("ssid", "my net 5G"), null);
 });
 
@@ -69,7 +70,7 @@ test("a hotspot channel that contradicts band is a problem on the setting in use
 test("stored values read as the program reads them", () => {
   assert.deepEqual(fromConfig({}), DEFAULTS);
   assert.deepEqual(fromConfig({ mode: "join", ssid: "home", psk: "", channel: "20", channel_5g: "44", band: "5low", country: "JP" }),
-    { mode: "join", ssid: "home", psk: "", channel: 13, channel_5g: "44", band: "5low", country: "JP" });
+    { mode: "join", ssid: "home", psk: "", ap_ssid: DEFAULTS.ap_ssid, ap_psk: DEFAULTS.ap_psk, channel: 13, channel_5g: "44", band: "5low", country: "JP" });
   assert.equal(fromConfig({ mode: "mesh" }).mode, "off");
   assert.equal(fromConfig({ channel: "x" }).channel, DEFAULTS.channel);
   assert.equal(fromConfig({ channel: "11" }).channel, 11);
@@ -79,7 +80,7 @@ test("stored values read as the program reads them", () => {
 });
 
 test("the password state", () => {
-  assert.equal(pskState(DEFAULTS.psk), "default");
+  assert.equal(pskState(DEFAULTS.ap_psk), "default");
   assert.equal(pskState(""), "open");
   assert.equal(pskState("correct horse"), "set");
 });

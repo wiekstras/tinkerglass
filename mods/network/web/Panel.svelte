@@ -5,20 +5,20 @@
 </script>
 
 <script lang="ts">
-  // Each field is saved on its own once it passes the program's check (settings.ts); all are live.
   import { app } from "#web/app.svelte.ts";
   import Icon from "#web/components/Icon.svelte";
   import { AP_ADDRESS, BANDS, CHANNELS_5G, DEFAULTS, fromConfig, invalid, LIMITS, problems, pskState, toConfig, type Band, type Field, type Network } from "./settings.ts";
 
   let stored = $state<Record<string, string>>({});
-  /** Text being typed that is not saved (yet, or because the check refuses it). */
-  let typed = $state<Partial<Record<Field, string>>>({});
-  /** Fields left with text the check refuses: their error shows, also while typing on. */
-  let refused = $state<Partial<Record<Field, true>>>({});
+  let draft = $state<Partial<Record<Field, string>>>({});
   let showPsk = $state(false);
+  let showApPsk = $state(false);
 
-  const n = $derived(fromConfig(stored));
-  const psk = $derived(pskState(n.psk));
+  const saved = $derived(fromConfig(stored));
+  const n = $derived(fromConfig({ ...stored, ...draft }));
+  const changedKeys = $derived((Object.keys(draft) as Field[]).filter((f) => draft[f] !== String(saved[f])));
+  const dirty = $derived(changedKeys.length > 0);
+  const badKeys = $derived(changedKeys.filter((f) => invalid(f, draft[f]!)));
   const locked = $derived(!app.g || (!!app.busy && !app.finalCheck));
   const channels = Array.from({ length: LIMITS.channelMax - LIMITS.channelMin + 1 }, (_, i) => LIMITS.channelMin + i);
   const BAND_TEXT: Record<Band, string> = {
@@ -28,9 +28,8 @@
     "24": "2.4 GHz only",
   };
   const refusals = $derived(problems(n));
+  const apPsk = $derived(pskState(n.ap_psk));
 
-  // read again when the settings changed anywhere (the goggles' settings app too); only the latest read
-  // of the current connection counts, not one that resolves after a reconnect or a newer read
   let reads = 0;
   $effect(() => {
     const g = app.g;
@@ -41,109 +40,112 @@
     g.getConfig("network").then((c) => { if (read === reads && app.g === g) stored = c; }, () => {});
   });
 
-  const shown = (f: Field) => typed[f] ?? String(n[f]);
-  const error = (f: Field) => (refused[f] && typed[f] !== undefined ? invalid(f, typed[f]) : null);
+  const val = (f: Field) => draft[f] ?? String(saved[f]);
+  const set = (f: Field, v: string | number) => { draft[f] = String(v); };
+  const error = (f: Field) => (draft[f] !== undefined && draft[f] !== String(saved[f]) ? invalid(f, draft[f]!) : null);
 
-  async function save(f: Field, v: Network[Field]) {
-    const values = toConfig({ [f]: v });
+  async function apply() {
+    const values = toConfig(Object.fromEntries(changedKeys.map((f) => [f, draft[f]!])) as Partial<Network>);
     await app.setConfig("network", values);
     if (app.error) return;
     stored = { ...stored, ...values };
-    // text typed while the save ran is a newer draft: keep it
-    if (typed[f] === undefined || typed[f] === String(v)) {
-      delete typed[f];
-      delete refused[f];
-    }
+    draft = {};
   }
-  /** A text field: saved when it is left with text that passes the check, else kept with the reason. */
-  function typing(f: "ssid" | "psk" | "country", v: string, left: boolean) {
-    typed[f] = v;
-    if (!left) return;
-    if (invalid(f, v)) refused[f] = true;
-    else void save(f, v);
-  }
+  const discard = () => { draft = {}; };
 </script>
 
 <section class="stack net" aria-labelledby="network-settings">
   <h4 id="network-settings">Network</h4>
   <label class="small field mode">Mode
-    <select id="network-mode" value={n.mode} disabled={locked} onchange={(e) => save("mode", e.currentTarget.value as Network["mode"])}>
-      <option value="off">Off: nothing is brought up</option>
-      <option value="ap">Wi-Fi hotspot: the goggles host a network</option>
-      <option value="join">Wi-Fi join: the goggles join your network</option>
+    <select id="network-mode" value={val("mode")} disabled={locked} onchange={(e) => set("mode", e.currentTarget.value)}>
+      <option value="off">Off</option>
+      <option value="ap">Hotspot: the goggles host a network</option>
+      <option value="join">Join: the goggles join a network</option>
     </select>
   </label>
 
-  {#if n.mode === "off"}
-    <p class="small muted">More → Network on the goggles brings up nothing while the mode is off, and Screen Cast streams over USB, unless a link is still up (brought up before the mode changed, or by hand): Screen Cast then streams over it. Choose a hotspot or join to use Wi-Fi.</p>
-  {:else}
-    {#if n.mode === "ap" && psk === "default"}
-      <div class="note warn small" role="alert">
-        <Icon name="alert" size={18} />
-        <strong>The hotspot password is the public default, <code>{DEFAULTS.psk}</code>.</strong>
-        <span>Anyone nearby who knows it (it is in the README) can join the hotspot. Set your own below.</span>
-      </div>
-    {:else if psk === "open"}
-      <div class="note warn small" role="alert">
-        <Icon name="alert" size={18} />
-        <strong>No password: {n.mode === "ap" ? "an open hotspot" : "an open network"}.</strong>
-        <span>Anyone in range can join it.</span>
-      </div>
-    {/if}
-
+  <details class="box" open={n.mode === "join"}>
+    <summary>Join a network{n.ssid ? `: ${n.ssid}` : ""}{n.mode === "join" ? " (in use)" : ""}</summary>
     <div class="grid">
-      <label class="small field">{n.mode === "ap" ? "Hotspot name" : "Network name"}
-        <input id="network-ssid" type="text" value={shown("ssid")} disabled={locked} autocomplete="off" spellcheck="false"
-          aria-invalid={!!error("ssid")} oninput={(e) => typing("ssid", e.currentTarget.value, false)} onchange={(e) => typing("ssid", e.currentTarget.value, true)} />
-        {#if error("ssid")}<span class="err">Not saved: {error("ssid")}.</span>{:else}<span class="muted">1 to {LIMITS.ssidMax} bytes, no quotes or backslashes.</span>{/if}
+      <label class="small field">Network name
+        <input id="network-ssid" type="text" value={val("ssid")} disabled={locked} autocomplete="off" spellcheck="false"
+          aria-invalid={!!error("ssid")} oninput={(e) => set("ssid", e.currentTarget.value)} />
+        {#if error("ssid")}<span class="err">{error("ssid")}</span>{/if}
       </label>
       <div class="field small">
-        <label for="network-psk">{n.mode === "ap" ? "Hotspot password" : "Network password"}</label>
+        <label for="network-psk">Network password</label>
         <div class="row nowrap">
-          <input id="network-psk" type={showPsk ? "text" : "password"} value={shown("psk")} disabled={locked} autocomplete="off" spellcheck="false"
-            aria-invalid={!!error("psk")} oninput={(e) => typing("psk", e.currentTarget.value, false)} onchange={(e) => typing("psk", e.currentTarget.value, true)} />
+          <input id="network-psk" type={showPsk ? "text" : "password"} value={val("psk")} disabled={locked} autocomplete="off" spellcheck="false"
+            aria-invalid={!!error("psk")} oninput={(e) => set("psk", e.currentTarget.value)} />
           <button type="button" class="ghost" onclick={() => (showPsk = !showPsk)} aria-pressed={showPsk}>{showPsk ? "Hide" : "Show"}</button>
         </div>
-        {#if error("psk")}<span class="err">Not saved: {error("psk")}.</span>
-        {:else}<span class="muted">{LIMITS.pskMin} to {LIMITS.pskMax} ASCII characters, no quotes or backslashes; empty: an open network.</span>{/if}
+        {#if error("psk")}<span class="err">{error("psk")}</span>{/if}
       </div>
-      {#if n.mode === "ap"}
-        <label class="small field">5 GHz channel
-          <select id="network-channel-5g" value={n.channel_5g} disabled={locked} onchange={(e) => save("channel_5g", e.currentTarget.value)}>
-            {#each CHANNELS_5G as c (c)}<option value={c}>{c === "off" ? "Off: the hotspot is on 2.4 GHz" : `${c} (5 GHz)`}</option>{/each}
-          </select>
-          {#if refusals.channel_5g}<span class="err">The hotspot will not start: channel {n.channel_5g} {refusals.channel_5g}.</span>{/if}
-        </label>
-        {#if n.channel_5g === "off"}
-          <label class="small field">Channel (2.4 GHz)
-            <select id="network-channel" value={n.channel} disabled={locked} onchange={(e) => save("channel", Number(e.currentTarget.value))}>
-              {#each channels as c (c)}<option value={c}>{c}</option>{/each}
-            </select>
-            {#if refusals.channel}<span class="err">The hotspot will not start: channel {n.channel} {refusals.channel}.</span>{/if}
-          </label>
-        {:else}
-          <label class="small field">Hotspot country
-            <input id="network-country" type="text" maxlength="2" value={shown("country")} disabled={locked} autocomplete="off" spellcheck="false"
-              aria-invalid={!!error("country")} oninput={(e) => typing("country", e.currentTarget.value, false)} onchange={(e) => typing("country", e.currentTarget.value, true)} />
-            {#if error("country")}<span class="err">Not saved: {error("country")}.</span>
-            {:else if refusals.country}<span class="err">The hotspot will not start: a 5 GHz hotspot needs the two capitals of your country.</span>
-            {:else}<span class="muted">Two capitals: the rules a 5 GHz hotspot follows.</span>{/if}
-          </label>
-        {/if}
-      {/if}
-      <label class="small field">Band
-        <select id="network-band" value={n.band} disabled={locked} onchange={(e) => save("band", e.currentTarget.value as Band)}>
-          {#each BANDS as b (b)}<option value={b}>{BAND_TEXT[b]}</option>{/each}
-        </select>
-        <span class="muted">A DJI O3 sends video on 5.725 to 5.850 GHz and listens on 2.4 GHz: choose 5 GHz channels 36 to 48 while flying.</span>
-      </label>
     </div>
+  </details>
 
-    <p class="small muted">
-      Start it from More → Network on the goggles (choose it again to stop), or let Screen Cast do it. These settings apply the next time the link comes up.
-      {#if n.mode === "ap"}The goggles' address on their hotspot is <span class="mono">{AP_ADDRESS}</span>.{:else}The goggles' address is given by your network (your router lists it).{/if}
-      Watch Screen Cast with <code>tg screencast --discover</code>.
-    </p>
+  <details class="box" open={n.mode === "ap"}>
+    <summary>Hotspot: {n.ap_ssid}{n.mode === "ap" ? " (in use)" : ""}</summary>
+    {#if apPsk === "default"}
+      <div class="note warn small" role="alert"><Icon name="alert" size={18} />
+        <strong>Public default password <code>{DEFAULTS.ap_psk}</code>: set your own.</strong></div>
+    {:else if apPsk === "open"}
+      <div class="note warn small" role="alert"><Icon name="alert" size={18} /><strong>No password: anyone in range can join.</strong></div>
+    {/if}
+    <div class="grid">
+      <label class="small field">Hotspot name
+        <input id="network-ap-ssid" type="text" value={val("ap_ssid")} disabled={locked} autocomplete="off" spellcheck="false"
+          aria-invalid={!!error("ap_ssid")} oninput={(e) => set("ap_ssid", e.currentTarget.value)} />
+        {#if error("ap_ssid")}<span class="err">{error("ap_ssid")}</span>{/if}
+      </label>
+      <div class="field small">
+        <label for="network-ap-psk">Hotspot password</label>
+        <div class="row nowrap">
+          <input id="network-ap-psk" type={showApPsk ? "text" : "password"} value={val("ap_psk")} disabled={locked} autocomplete="off" spellcheck="false"
+            aria-invalid={!!error("ap_psk")} oninput={(e) => set("ap_psk", e.currentTarget.value)} />
+          <button type="button" class="ghost" onclick={() => (showApPsk = !showApPsk)} aria-pressed={showApPsk}>{showApPsk ? "Hide" : "Show"}</button>
+        </div>
+        {#if error("ap_psk")}<span class="err">{error("ap_psk")}</span>{/if}
+      </div>
+      <label class="small field">5 GHz channel
+        <select id="network-channel-5g" value={val("channel_5g")} disabled={locked} onchange={(e) => set("channel_5g", e.currentTarget.value)}>
+          {#each CHANNELS_5G as c (c)}<option value={c}>{c === "off" ? "Off: 2.4 GHz" : `${c} (5 GHz)`}</option>{/each}
+        </select>
+        {#if refusals.channel_5g}<span class="err">Will not start: channel {n.channel_5g} {refusals.channel_5g}.</span>{/if}
+      </label>
+      {#if n.channel_5g === "off"}
+        <label class="small field">Channel (2.4 GHz)
+          <select id="network-channel" value={val("channel")} disabled={locked} onchange={(e) => set("channel", e.currentTarget.value)}>
+            {#each channels as c (c)}<option value={String(c)}>{c}</option>{/each}
+          </select>
+          {#if refusals.channel}<span class="err">Will not start: channel {n.channel} {refusals.channel}.</span>{/if}
+        </label>
+      {:else}
+        <label class="small field">Country
+          <input id="network-country" type="text" maxlength="2" value={val("country")} disabled={locked} autocomplete="off" spellcheck="false"
+            aria-invalid={!!error("country")} oninput={(e) => set("country", e.currentTarget.value)} />
+          {#if error("country")}<span class="err">{error("country")}</span>
+          {:else if refusals.country}<span class="err">A 5 GHz hotspot needs your country (US, DE, JP).</span>{/if}
+        </label>
+      {/if}
+      <span class="small muted">Address on the hotspot: <span class="mono">{AP_ADDRESS}</span></span>
+    </div>
+  </details>
+
+  <label class="small field mode">Band
+    <select id="network-band" value={val("band")} disabled={locked} onchange={(e) => set("band", e.currentTarget.value)}>
+      {#each BANDS as b (b)}<option value={b}>{BAND_TEXT[b]}</option>{/each}
+    </select>
+  </label>
+
+  {#if dirty}
+    <div class="save-bar">
+      <span class="small">{badKeys.length ? "Fix the marked fields first." : "Not applied yet. A link that is up restarts with the new settings."}</span>
+      <div class="row">
+        <button type="button" class="ghost" onclick={discard} disabled={!!app.busy}>Discard</button>
+        <button type="button" class="primary" onclick={apply} disabled={!!app.busy || locked || badKeys.length > 0}>Apply</button>
+      </div>
+    </div>
   {/if}
 </section>
 
@@ -152,11 +154,16 @@
   .mode { max-width: 460px; }
   select { width: 100%; min-width: 0; }
   h4 { font-size: 15px; margin: 0; }
-  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); max-width: 720px; }
+  .box { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; max-width: 720px; }
+  .box summary { cursor: pointer; font-weight: 600; }
+  .box[open] summary { margin-bottom: 10px; }
+  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); }
   .field { display: grid; gap: 5px; font-weight: 560; align-content: start; min-width: 0; }
   .field > span { font-weight: 400; }
   .nowrap { flex-wrap: nowrap; gap: 6px; min-width: 0; }
   .nowrap input { flex: 1; min-width: 0; }
   input[aria-invalid="true"] { border-color: var(--bad); }
   .err { color: var(--bad); }
+  .save-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; max-width: 720px;
+    padding: 10px 14px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--line)); }
 </style>
