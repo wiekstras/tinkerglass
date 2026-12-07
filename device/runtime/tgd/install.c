@@ -12,9 +12,12 @@
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+#define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -209,51 +212,55 @@ static int swap_current(const char *dirname) {
     return tgc_fsync_dir(root);
 }
 
-/* Remove version dirs other than `keep1`/`keep2`, and leftovers of aborted commits. */
-/* Does tg-usbd run from this directory? It is an init service that outlives sessions and
- * installs; deleting its binary would leave an open unlinked inode, and ext4 then refuses the
- * read-only remount of /vendor. (Only tg-usbd: tgd itself runs from the old version while it
- * installs the new one, and that version must still go.) */
-static int dir_in_use(const char *dir) {
-    const char *usbd = strrchr("/" TG_FILE_USBD, '/');
-    size_t dl = strlen(dir);
-    DIR *pd = opendir("/proc");
-    if (!pd) return 0;
-    struct dirent *e;
-    int used = 0;
-    while (!used && (e = readdir(pd))) {
-        if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
-        char p[64], exe[TGC_PATH_MAX];
-        snprintf(p, sizeof p, "/proc/%s/exe", e->d_name);
-        ssize_t k = readlink(p, exe, sizeof exe - 1);
-        if (k <= 0) continue;
-        exe[k] = 0;
-        used = !strncmp(exe, dir, dl) && exe[dl] == '/' && !strcmp(strrchr(exe, '/'), usbd);
-    }
-    closedir(pd);
-    return used;
+/* A Linux write lease is refused while *any* other open file description exists,
+ * including one held only by an executable or mmap. No PID list or /proc access needed. */
+static int busy_file(const char *path, const struct stat *st, int type, struct FTW *walk) {
+    (void)walk;
+    if (type == FTW_D) return 0;
+    if (type != FTW_F || !S_ISREG(st->st_mode)) return 1;
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return 1;
+    int busy = fcntl(fd, F_SETLEASE, F_WRLCK) < 0;
+    close(fd);
+    return busy;
 }
 
-static void prune_versions(const char *keep1, const char *keep2) {
+/* 0 removed, 1 retained, -1 on removal error. Don't disturb a live version's paths.
+ * Once it looks idle, withdraw its published name and check again: an opener could
+ * have raced the first walk. Nothing launches from the installer's .tmp- names. */
+static int remove_idle(const char *root, const char *name) {
+    char p[TGC_PATH_MAX], tmp[TGC_PATH_MAX];
+    snprintf(p, sizeof p, "%s/%s", root, name);
+    if (signal(SIGIO, SIG_IGN) == SIG_ERR) goto keep;  /* lease break just before close */
+    if (nftw(p, busy_file, 16, FTW_PHYS) != 0) goto keep;
+    if (name[0] != 'v') return tgc_rm_rf(p);
+    snprintf(tmp, sizeof tmp, "%s/.tmp-%s", root, name);
+    if (rename(p, tmp) < 0) return -1;
+    if (nftw(tmp, busy_file, 16, FTW_PHYS) == 0) return tgc_rm_rf(tmp);
+    if (rename(tmp, p) < 0) return -1;
+keep:
+    tgc_log('I', "tgd", "kept %s: cannot prove all its files are idle", name);
+    return 1;
+}
+
+static int prune_versions(const char *keep1, const char *keep2) {
     char root[TGC_PATH_MAX];
     tgc_path(root, sizeof root, TG_PATH_VENDOR_ROOT);
     DIR *d = opendir(root);
-    if (!d) return;
+    if (!d) return -1;
+    int rc = 0;
     struct dirent *e;
     while ((e = readdir(d))) {
         int version = e->d_name[0] == 'v';
         int tmp = !strncmp(e->d_name, ".tmp-", 5);
         if (!version && !tmp) continue;
         if ((keep1 && !strcmp(e->d_name, keep1)) || (keep2 && !strcmp(e->d_name, keep2))) continue;
-        char p[TGC_PATH_MAX];
-        snprintf(p, sizeof p, "%s/%s", root, e->d_name);
-        if (version && dir_in_use(p)) {
-            tgc_log('I', "tgd", "kept %s: tg-usbd still runs from it (removed at a later install)", e->d_name);
-            continue;
-        }
-        if (tgc_rm_rf(p) == 0) tgc_log('I', "tgd", "removed %s", e->d_name);
+        int r = remove_idle(root, e->d_name);
+        if (!r) tgc_log('I', "tgd", "removed %s", e->d_name);
+        if (r < 0) rc = -1;
     }
     closedir(d);
+    return rc;
 }
 
 int cmd_commit(const char *stage_arg, int ram) {
@@ -303,8 +310,9 @@ int cmd_commit(const char *stage_arg, int ram) {
     if (!fail && vendor_dir(root, TG_TREE_VENDOR_MODE, TG_TREE_VENDOR_LABEL) < 0) { fail = 1; what = "create vendor root"; }
     int same = !fail && tgc_is_dir(dst);   /* identical content is already installed */
     if (!fail && !same) {
-        tgc_rm_rf(tmp);
-        if (write_version(&x, stage, tmp, index_src) < 0 || rename(tmp, dst) < 0) {
+        if (tgc_exists(tmp) && remove_idle(root, strrchr(tmp, '/') + 1) != 0) {
+            fail = 1; what = "clear temporary version";
+        } else if (write_version(&x, stage, tmp, index_src) < 0 || rename(tmp, dst) < 0) {
             fail = 1; what = "write version";
             tgc_rm_rf(tmp);
         }
@@ -320,7 +328,7 @@ int cmd_commit(const char *stage_arg, int ram) {
         fail = 1; what = "remove boot rc";
     }
     if (!fail && swap_current(dirname) < 0) { fail = 1; what = "swap current"; }
-    if (!fail) prune_versions(dirname, strcmp(prev, dirname) ? prev : NULL);
+    if (!fail && prune_versions(dirname, prev) < 0) { fail = 1; what = "prune versions"; }
     int ro_fail = vendor_ro() < 0;
 
     char terr[300] = "";
@@ -355,13 +363,14 @@ int cmd_finalize(void) {
     tgd_current_dir(cur, sizeof cur);
     if (!cur[0]) return tgd_fail("nothing installed");
     if (vendor_rw() < 0) { vendor_ro(); return tgd_fail("cannot remount /vendor read-write"); }
-    prune_versions(cur, NULL);
+    int fail = prune_versions(cur, NULL) < 0;
     if (vendor_ro() < 0) return tgd_fail("/vendor is NOT read-only");
+    if (fail) return tgd_fail("could not prune old versions");
     printf("{\"ok\":true,\"kept\":\"%s\"}\n", cur);
     return 0;
 }
 
-int cmd_rollback(void) {
+int cmd_rollback(const char *target) {
     char cur[96], other[96] = "", root[TGC_PATH_MAX];
     g_ram = tgd_is_ram();
     tgd_current_dir(cur, sizeof cur);
@@ -370,40 +379,42 @@ int cmd_rollback(void) {
     if (!d) return tgd_fail("nothing installed");
     struct dirent *e;
     int n = 0;
-    while ((e = readdir(d)))
-        if (e->d_name[0] == 'v' && strcmp(e->d_name, cur)) { snprintf(other, sizeof other, "%s", e->d_name); n++; }
+    while ((e = readdir(d))) {
+        if (e->d_name[0] != 'v' || !strcmp(e->d_name, cur) || (target && strcmp(e->d_name, target))) continue;
+        snprintf(other, sizeof other, "%s", e->d_name);
+        n++;
+    }
     closedir(d);
     if (n != 1) return tgd_fail(n ? "more than one other version" : "no previous version to roll back to");
     if (vendor_rw() < 0) { vendor_ro(); return tgd_fail("cannot remount /vendor read-write"); }
     int fail = swap_current(other) < 0;
-    if (!fail) prune_versions(other, NULL);
+    if (!fail) fail = prune_versions(other, NULL) < 0;
     int ro_fail = vendor_ro() < 0;
     if (fail) return tgd_fail("rollback failed%s", ro_fail ? "; /vendor is NOT read-only" : "");
+    if (ro_fail) return tgd_fail("rolled back, but /vendor is NOT read-only");
     tgc_log('I', "tgd", "rolled back from %s to %s", cur, other);
-    printf("{\"ok\":true,\"current\":\"%s\",\"removed\":\"%s\"}\n", other, cur);
-    return ro_fail;
+    char dropped[TGC_PATH_MAX];
+    snprintf(dropped, sizeof dropped, "%s/%s", root, cur);
+    printf("{\"ok\":true,\"current\":\"%s\",\"removed\":", other);
+    tgc_json_str(stdout, tgc_exists(dropped) ? NULL : cur);
+    printf("}\n");
+    return 0;
 }
 
-/* Remove the vendor tree, except a version directory tg-usbd still runs from: deleting its binary
- * leaves an open unlinked inode, and ext4 then refuses the read-only remount of /vendor (the
- * uninstall would end "NOT read-only", and so would the next install). The kept directory is
- * inert (no boot rc, no `current`); an install of the same version reuses it, any other install
- * prunes it, and a restart ends tg-usbd. Returns 0 on success. */
+/* Retained versions are inert after uninstall (no boot rc or current). */
 static int rm_vendor_tree(const char *root) {
     DIR *d = opendir(root);
-    if (!d) return tgc_rm_rf(root);
+    if (!d) return errno == ENOENT ? 0 : -1;
     struct dirent *e;
     int fail = 0, kept = 0;
     while ((e = readdir(d))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         char p[TGC_PATH_MAX];
         snprintf(p, sizeof p, "%s/%s", root, e->d_name);
-        if (e->d_name[0] == 'v' && dir_in_use(p)) {
-            tgc_log('I', "tgd", "kept %s: tg-usbd still runs from it (until the goggles restart or the next install)", e->d_name);
-            kept = 1;
-            continue;
-        }
-        if (tgc_rm_rf(p) < 0) fail = 1;
+        int r = e->d_name[0] == 'v' || !strncmp(e->d_name, ".tmp-", 5)
+            ? remove_idle(root, e->d_name) : tgc_rm_rf(p);
+        if (r > 0) kept = 1;
+        if (r < 0) fail = 1;
     }
     closedir(d);
     if (!kept && rmdir(root) < 0 && tgc_exists(root)) fail = 1;

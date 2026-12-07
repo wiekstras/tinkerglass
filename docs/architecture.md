@@ -198,14 +198,18 @@ extra safety.
 
 ### Previous version on `/vendor`
 
-An install writes the new version next to the running one and swaps `current`. The previous
-version is kept only until the new one has reported healthy once; the installer then deletes it
-(`tgd finalize`). If the new version never gets healthy, the installer swaps back
-(`tgd rollback`). There is no long-term rollback copy.
+An install writes the new version next to the running one and swaps `current`. Once the new
+version reports healthy, `tgd finalize` prunes unused versions. If the health check fails,
+the host passes the previous directory from `commit` to `tgd rollback`: an older directory
+kept for a running process is not the rollback target.
 
-A version that a running program still comes from is kept until a later install: `tg-usbd`
-(below) runs through installs, and ext4 refuses the read-only remount while a deleted binary is
-in use.
+An in-place switch restarts the UI and mods, not the session's `tgd`. Its old executable, like
+`tg-usbd` or a mod library still mapped by a child, must stay linked: ext4 refuses to remount
+`/vendor` read-only with an open, unlinked inode. Before removing a version, `tgd` probes each
+file for an exclusive Linux file lease. A busy file or failed check keeps the whole version
+in place. An idle version is renamed away from its published path and checked again before
+deletion. A later commit, finalize or rollback prunes it once free; start and boot never
+remount `/vendor` for cleanup.
 
 ### USB mode
 

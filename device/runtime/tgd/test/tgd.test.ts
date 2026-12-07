@@ -35,10 +35,10 @@ interface Root {
 
 const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
 
-interface StageFile { path: string; data: string; mode?: string; label?: string }
+interface StageFile { path: string; data: string | Buffer; mode?: string; label?: string }
 
 /** Write a stage dir and return its device path. */
-function stage(r: Root, opts: { version?: string; rc?: boolean; extra?: string[]; files?: StageFile[]; corrupt?: string; hub?: string; link?: string } = {}) {
+function stage(r: Root, opts: { version?: string; rc?: boolean; extra?: string[]; files?: StageFile[]; binaries?: Record<string, Buffer>; corrupt?: string; hub?: string; link?: string } = {}) {
   const st = join(r.dir, "data/vendor/tinkerglass/stage");
   rmSync(st, { recursive: true, force: true });
   const files: StageFile[] = opts.files ?? [
@@ -51,8 +51,9 @@ function stage(r: Root, opts: { version?: string; rc?: boolean; extra?: string[]
   ];
   if (opts.hub !== undefined) files.push({ path: "core/bin/tinkerglass_hub", data: opts.hub, mode: "0755", label: "exec" });
   if (opts.link !== undefined) files.push({ path: "core/bin/tinkerglass_link", data: opts.link, mode: "0755", label: "exec" });
+  for (const f of files) f.data = opts.binaries?.[f.path] ?? f.data;
   const lines = ["tinkerglass-index 1", `version ${opts.version ?? "0.1.0"}`];
-  lines.push(`id ${sha(files.map((f) => f.path + f.data).join()).slice(0, 8)}`, "sdk 1");
+  lines.push(`id ${sha(files.map((f) => f.path + sha(f.data)).join()).slice(0, 8)}`, "sdk 1");
   for (const f of files) {
     const p = join(st, "files", f.path);
     mkdirSync(dirname(p), { recursive: true });
@@ -187,6 +188,50 @@ describe("commit", () => {
     tgd(r, "commit", stage(r, { version: "0.3.0" }));
     assert.equal(tgd(r, "finalize").ok, true);
     assert.deepEqual(tgd(r, "status").other_versions, []);
+    assert.ok(vendorRo(r));
+  });
+
+  test("finalize keeps the switched session's executable linked until it stops", async () => {
+    const r = makeRoot(), run = "data/vendor/tinkerglass/run", binaries = { "bin/tgd": readFileSync(TGD) };
+    const first = tgd(r, "commit", stage(r, { binaries }));
+    const exe = join(r.dir, "vendor/tinkerglass", String(first.dir), "bin/tgd");
+    const info = () => read(r, `${run}/session`);
+    assert.equal(spawnSync(exe, ["start", "--detach"], { env: r.env }).status, 0);
+    try {
+      await until(() => info().includes("healthy=1"));
+      const before = info(), procExe = `/proc/${/tgd=(\d+)/.exec(before)![1]}/exe`;
+      const next = tgd(r, "commit", stage(r, { version: "0.2.0", binaries }));
+      assert.equal(next.previous, first.dir);
+      writeFileSync(join(r.dir, run, "switch.req"), "switch\n");
+      await until(() => read(r, "ui.log").includes(`${next.dir}/lib/loader.so`) && info() !== before && info().includes("healthy=1"));
+      assert.equal(tgd(r, "finalize").ok, true);
+      assert.equal(readlinkSync(procExe), exe);   // not "(deleted)", even though current changed
+      assert.deepEqual(tgd(r, "status").other_versions, [first.dir]);
+      assert.ok(vendorRo(r));
+    } finally { assert.equal(tgd(r, "stop").ok, true); }
+    assert.equal(tgd(r, "finalize").ok, true);
+    assert.ok(!existsSync(exe));
+    assert.ok(vendorRo(r));
+  });
+
+  test("a mapping alone pins a version without making the next install roll back to it", async () => {
+    const r = makeRoot(), so = join(BIN_DIR, "pin.so");
+    assert.equal(spawnSync("cc", ["-shared", "-fPIC", "-x", "c", "/dev/null", "-o", so]).status, 0);
+    const a = tgd(r, "commit", stage(r, { binaries: { "lib/loader.so": readFileSync(so) } })).dir;
+    const mapped = join(r.dir, "vendor/tinkerglass", String(a), "lib/loader.so");
+    const holder = spawn("sleep", ["60"], { env: { ...process.env, LD_PRELOAD: mapped }, stdio: "ignore" });
+    try {
+      const maps = () => readFileSync(`/proc/${holder.pid}/maps`, "utf8");
+      await until(() => maps().includes(mapped));
+      const b = tgd(r, "commit", stage(r, { version: "0.2.0" })).dir;
+      const c = tgd(r, "commit", stage(r, { version: "0.3.0" })).dir;
+      assert.deepEqual(tgd(r, "rollback", String(b)), { ok: true, current: b, removed: c });
+      assert.deepEqual(tgd(r, "status").other_versions, [a]);
+      assert.ok(maps().includes(mapped + "\n"));
+      assert.ok(vendorRo(r));
+    } finally { holder.kill(); await exited(holder); }
+    assert.equal(tgd(r, "finalize").ok, true);
+    assert.ok(!existsSync(mapped));
     assert.ok(vendorRo(r));
   });
 

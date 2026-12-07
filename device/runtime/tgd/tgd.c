@@ -9,7 +9,7 @@
  *   tgd commit <stage> [--ram]  install the staged version (atomic swap); --ram:
  *                             into a tmpfs over /vendor/tinkerglass (until reboot)
  *   tgd finalize              delete the previous version (after a healthy start)
- *   tgd rollback              swap back to the previous version
+ *   tgd rollback [dir]        swap back (the installer knows the previous dir)
  *   tgd uninstall [--purge]   remove everything we installed
  *   tgd leave-ram             end a RAM try now (as a restart would)
  *   tgd arm | disarm          boot start on/off (plants/removes the /cache trigger)
@@ -446,9 +446,28 @@ static int cmd_power(const char *what) {
 
 static void usage(void) {
     fputs("usage: tgd boot|start [--detach]|stop|status|log [-n N]|commit <stage> [--ram]|\n"
-          "           finalize|rollback|uninstall [--purge]|leave-ram|arm|disarm|safe on|off|usb [on|off]|\n"
+          "           finalize|rollback [dir]|uninstall [--purge]|leave-ram|arm|disarm|safe on|off|usb [on|off]|\n"
           "           power reboot|off|config get|set <mod> [key=value ...]|journal <text>|version\n",
           stderr);
+}
+
+/* Rollback and uninstall may need to remove the very binary running the command.
+ * Leave it before changing the install, not by exempting our own PID from pruning. */
+static int leave_vendor_image(char **argv) {
+    char exe[TGC_PATH_MAX], root[TGC_PATH_MAX], run[TGC_PATH_MAX], copy[TGC_PATH_MAX];
+    ssize_t len = readlink("/proc/self/exe", exe, sizeof exe);
+    if (len < 0 || (size_t)len == sizeof exe) return -1;
+    exe[len] = 0;
+    P(run, TG_PATH_RUN);
+    snprintf(copy, sizeof copy, "%s/tgd.%d", run, (int)getpid());
+    if (!strcmp(copy, exe)) return unlink(copy);
+    P(root, TG_PATH_VENDOR_ROOT);
+    size_t n = strlen(root);
+    if (strncmp(exe, root, n) || exe[n] != '/') return 0;
+    if (tgc_copy_file("/proc/self/exe", copy, 0755) < 0) return -1;
+    execv(copy, argv);
+    unlink(copy);
+    return -1;
 }
 
 int main(int argc, char **argv) {
@@ -473,8 +492,10 @@ int main(int argc, char **argv) {
         return cmd_commit(argv[2], has & 8);
     }
     if (!strcmp(c, "finalize")) return cmd_finalize();
-    if (!strcmp(c, "rollback")) return cmd_rollback();
-    if (!strcmp(c, "uninstall")) return cmd_uninstall(has & 4);
+    if (!strcmp(c, "rollback") || !strcmp(c, "uninstall")) {
+        if (leave_vendor_image(argv) < 0) return tgd_fail("cannot run %s outside /vendor", c);
+        return !strcmp(c, "rollback") ? cmd_rollback(argc > 2 ? argv[2] : NULL) : cmd_uninstall(has & 4);
+    }
     if (!strcmp(c, "leave-ram")) return cmd_leave_ram();
     if (!strcmp(c, "arm")) return cmd_arm(1);
     if (!strcmp(c, "disarm")) return cmd_arm(0);

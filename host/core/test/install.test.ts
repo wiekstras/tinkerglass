@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { buildHostTgd, fakeEnv, makeFakeRoot } from "../../../device/runtime/tgd/test/hostbuild.ts";
 import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } from "../src/bundle.ts";
 import { firmwareInfo } from "../src/contract.ts";
-import { status } from "../src/tgd.ts";
+import { status, tgdOk } from "../src/tgd.ts";
 import { install, reloadSession, setBootMode, startSession, uninstall } from "../src/install.ts";
 import { isRunning, sessionView } from "../src/session.ts";
 import { validateManifest } from "../src/manifest.ts";
@@ -108,9 +108,10 @@ test("SELinux: switched once, when the connection opens; no operation probes or 
   assert.ok(!dev.commands.slice(n).some((c) => /getenforce|devmem/.test(c)), "operations assume permissive");
 });
 
-test("update: previous version removed after the new one is healthy; config kept", async () => {
+test("update with the old session stopped: previous version removed after health; config kept", async () => {
   const dev = await goggles();
   await install(dev, await bundle("0.1.0"), { mods: ["background"], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
+  await tgdOk(dev, "stop");
   writeFileSync(join(dev.root, "data/vendor/tinkerglass/config/background.conf"), "enabled=0\n");
   const res = await install(dev, await bundle("0.2.0"), { mods: ["background"], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
   assert.equal(res.ok, true, res.error);
@@ -122,7 +123,7 @@ test("update: previous version removed after the new one is healthy; config kept
 
 test("an update switches the running session to the new version, without the stock UI in between", async () => {
   const dev = await goggles();
-  await install(dev, await bundle("0.1.0"), { mods: ["background"], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
+  const first = await install(dev, await bundle("0.1.0"), { mods: ["background"], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
   const before = sessionView(await status(dev)).ui;
   const log = () => readFileSync(join(dev.root, "data/vendor/tinkerglass/log/tinkerglass.log"), "utf8");
   const stockStarts = () => (log().match(/starting the stock UI/g) ?? []).length;
@@ -137,7 +138,8 @@ test("an update switches the running session to the new version, without the sto
   const s = await status(dev);
   assert.equal(s?.version, "0.2.0");
   assert.ok(sessionView(s).ui !== before, "a new UI");
-  assert.deepEqual(s?.other_versions, [], "the previous version is removed after the new one is healthy");
+  assert.deepEqual(s?.other_versions, [first.plan.dir], "the same supervisor still runs from the old version");
+  assert.equal(s?.vendor_ro, true);
 });
 
 test("an update that never gets healthy is rolled back", async () => {

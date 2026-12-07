@@ -6,6 +6,7 @@ Instructions for coding agents (Claude Code, Copilot, others). Human overview: [
 
 1. **Never write `/system`** on the goggles (dm-verity, `restart_on_corruption`, no recovery).
    Only `tgd` writes `/vendor`, and only inside `commit`/`finalize`/`rollback`/`uninstall`.
+   Never unlink a version's files while a process may still execute or map them.
 2. Never run DJI's self-test scripts (`test_fan*.sh`, `temperature_get_soc.sh`, `sis_test*.sh`,
    `dji_production_check_*`, `get_temperature.sh`); they write PWM/OMC/sensor registers.
 3. Nothing from a firmware dump goes into this repository: no DJI files, decompiled code,

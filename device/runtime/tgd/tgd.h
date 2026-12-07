@@ -74,7 +74,7 @@ int cmd_session(int boot, int detach);
 int selinux_boot_permissive(void);
 int cmd_commit(const char *stage, int ram);
 int cmd_finalize(void);
-int cmd_rollback(void);
+int cmd_rollback(const char *target);
 int cmd_uninstall(int purge);
 int cmd_leave_ram(void);
 /* usb.c: the tinkerglass USB mode */
