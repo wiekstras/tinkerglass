@@ -62,6 +62,7 @@
 #define TG_FILE_SCREENCAP_REQ "display/screencap.req"
 #define TG_FILE_SCREENCAP "display/screencap.bgra"
 #define TG_FILE_LAUNCH_REQ "menu/launch.req"
+#define TG_FILE_SETTINGS_REMEMBER "settings.remember"
 #define TG_FILE_POPUP "display/popup"
 #define TG_FILE_POPUP_LOCK "display/popup.lock"
 #define TG_FILE_HUB "core/bin/tinkerglass_hub"
@@ -169,5 +170,26 @@
 
 #define TG_SCREEN_W 1920
 #define TG_SCREEN_H 1080
+
+#define TG_HOME_GLYPHS_COUNT 10
+#define TG_HOME_GLYPHS { "signal", "router", "wifi", "cast", "display", "picture", "person", "devices", "fault", "settings" }
+#define TG_HOME_STATUS "status"
+#define TG_HOME_STATUS_MAX 2048
+#define TG_HOME_ORDER 500
+#define TG_HOME_CARDS 2
+#define TG_HOME_MODS 4
+#define TG_HOME_DEVICES 2
+#define TG_HOME_ERRORS 2
+#define TG_HOME_FOOTER 2
+#define TG_HOME_LOGS 2
+#define TG_HOME_SOURCES 5
+#define TG_HOME_PILLS 2
+#define TG_HOME_PEERS 8
+#define TG_STATUS_BADGE_X 990
+#define TG_STATUS_BADGE_Y 974
+#define TG_STATUS_BADGE_W 260
+#define TG_STATUS_BADGE_H 40
+#define TG_STATUS_BADGE_MAX 4
+#define TG_STATUS_BADGE_POLL_MS 1000
 
 #endif /* TG_CONTRACT_H */

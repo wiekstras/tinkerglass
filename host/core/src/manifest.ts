@@ -1,6 +1,6 @@
 // Mod manifest (mod.json, schema 2): types and validation. Used by the build,
 // the install planner and the web app. See docs/mods.md.
-
+import { device } from "./contract.ts";
 
 export interface MenuEntry {
   label: string;
@@ -9,6 +9,8 @@ export interface MenuEntry {
   run: string;            // name of one of build.bins
   args?: string[];
   priority?: number;
+  kind?: "app" | "toggle" | "action" | "hidden";
+  state?: string;
 }
 
 export interface ConfigField {
@@ -40,6 +42,20 @@ export interface BuildUnit {
   use?: ("ui" | "nanopb")[];   // SDK libraries compiled in (device/lib/<name>)
 }
 
+/** What the mod shows on the goggles' Home, rail and status pills (docs/mods.md, Home). Readings
+ *  come from the status file the mod writes in its run dir; without a live one, `idle` shows. */
+export interface HomeDecl {
+  order?: number;         // place on Home, lower first (cards, rows, pills, footer)
+  glyph?: string;         // one of contract home.glyphs
+  status?: string;        // file name in run/<id>/, default contract home.status
+  idle?: string;          // the reading without a live status
+  hint?: string;          // the line under it
+  card?: boolean;         // a card at the top of Home
+  footer?: string;        // a line in the rail's LIVE footer, with this label
+  pills?: string[];       // pills by DJI's readouts, each a glyph while it is idle
+  logs?: { label: string; file: string }[];  // log files in run/<id>/ for the Logs screen
+}
+
 /** SDK libraries a program can use (device/lib/<name>). */
 export const SDK_LIBS = ["ui", "nanopb"] as const;
 
@@ -64,6 +80,7 @@ export interface Manifest {
   menu?: MenuEntry[];
   config?: Record<string, ConfigField>;
   data?: Record<string, DataSlot>;
+  home?: HomeDecl;
   web?: { panel?: string };
 }
 
@@ -90,6 +107,9 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
     if (!e.label) fail("menu entry without label");
     if (!bins.includes(e.run)) fail(`menu entry runs unknown binary ${e.run}`);
     for (const a of e.args ?? []) if (!ARG.test(a)) fail(`bad menu argument ${a}`);
+    if (e.kind !== undefined && !["app", "toggle", "action", "hidden"].includes(e.kind)) fail(`menu entry ${e.label}: bad kind ${e.kind}`);
+    if ((e.kind === "toggle") !== (e.state !== undefined)) fail(`menu entry ${e.label}: a toggle needs state, and only a toggle has one`);
+    if (e.state !== undefined && (!/^[a-z0-9_]+\/[A-Za-z0-9._-]{1,63}$/.test(e.state) || e.state.includes(".."))) fail(`menu entry ${e.label}: bad state ${e.state}`);
   }
   for (const [k, f] of Object.entries(x.config ?? {})) {
     if (!KEY.test(k)) fail(`bad config key ${k}`);
@@ -114,8 +134,46 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
     if (!KEY.test(k)) fail(`bad data slot ${k}`);
     if (!/^[A-Za-z0-9._-]{1,64}$/.test(d.file)) fail(`data ${k}: bad file name`);
   }
+  if (x.home !== undefined) validateHome(x, fail);
   if (!x.build?.preload && !bins.length) fail("a mod needs build.preload (code in the stock UI) or build.bins (programs)");
   return x;
+}
+
+/** Glyph names a mod's home may use; device/lib/ui and core.display draw them. */
+export const HOME_GLYPHS: readonly string[] = device.home.glyphs;
+
+function validateHome(x: Manifest, fail: (msg: string) => never) {
+  const h = x.home!;
+  if (!h || typeof h !== "object") fail("home: not an object");
+  // they travel in the device's tab-separated settings file
+  const text = (v: unknown, what: string, max: number) => {
+    if (v !== undefined && (typeof v !== "string" || v.length > max || !/^[^\t\r\n|]+$/.test(v))) fail(`home: bad ${what}`);
+  };
+  const file = (v: unknown, what: string) => {
+    if (typeof v !== "string" || !/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,62}$/.test(v)) fail(`home: bad ${what} file name`);
+  };
+  const glyph = (g: unknown, what: string) => {
+    if (typeof g !== "string" || !HOME_GLYPHS.includes(g)) fail(`home: ${what} ${JSON.stringify(g)} is not one of ${HOME_GLYPHS.join(", ")}`);
+  };
+  if (h.order !== undefined && (!Number.isInteger(h.order) || h.order < 0 || h.order > 9999)) fail("home: order is 0 to 9999");
+  if (h.glyph !== undefined) glyph(h.glyph, "glyph");
+  if (h.status !== undefined) file(h.status, "status");
+  text(h.idle, "idle", 48);
+  text(h.hint, "hint", 64);
+  text(h.footer, "footer", 16);
+  if (h.card !== undefined && typeof h.card !== "boolean") fail("home: card must be true or false");
+  if (h.pills !== undefined) {
+    if (!Array.isArray(h.pills) || !h.pills.length || h.pills.length > device.home.pills) fail(`home: 1 to ${device.home.pills} pills`);
+    for (const g of h.pills) glyph(g, "pill");
+  }
+  if (h.logs !== undefined) {
+    if (!Array.isArray(h.logs) || h.logs.length > device.home.logs) fail(`home: at most ${device.home.logs} logs`);
+    for (const l of h.logs) {
+      text(l.label, "log label", 16);
+      if (!l.label) fail("home: a log needs a label");
+      file(l.file, "log");
+    }
+  }
 }
 
 /** Core modules (first-party, always installed) are the ones with the core. prefix.
