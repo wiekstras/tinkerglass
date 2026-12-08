@@ -1,7 +1,7 @@
 // End-to-end install flow against fake goggles (host tgd + fake dji_glasses).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../testing.ts";
@@ -147,19 +147,26 @@ test("an update that never gets healthy is rolled back", async () => {
   const first = await install(dev, await bundle("0.1.0"), { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
   assert.equal(first.ok, true);
   writeFileSync(join(dev.root, "ui.mode"), "silent");
+  const n = dev.commands.length;
   const res = await install(dev, await bundle("0.2.0"), { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: quiet, healthTimeoutMs: 15000 });
   assert.equal(res.ok, false);
   assert.equal(res.rolledBack, true);
+  assert.equal(res.rollbackError, undefined);
   assert.equal(readlinkSync(join(dev.root, "vendor/tinkerglass/current")), first.plan.dir);
+  const sent = dev.commands.slice(n);
+  const revert = sent.findIndex((c) => / revert /.test(c));
+  assert.ok(revert > 0 && !/ stop\b/.test(sent[revert - 1]), "tgd revert stops the session itself");
   assert.match(readFileSync(join(dev.root, "data/vendor/tinkerglass/state/last_crash"), "utf8"), /not healthy/);
 });
 
-test("uninstall keeps settings, removes /vendor files", async () => {
+test("uninstall keeps settings; the version that ran stays inert on /vendor until a later boot", async () => {
   const dev = await goggles();
   await install(dev, await bundle("0.1.0"), { mods: ["background"], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
   writeFileSync(join(dev.root, "data/vendor/tinkerglass/config/background.conf"), "picture=Aurora\n");
-  await uninstall(dev, false, quiet);
-  assert.ok(!existsSync(join(dev.root, "vendor/tinkerglass")));
+  const lines: string[] = [];
+  await uninstall(dev, false, (s) => lines.push(s));
+  assert.ok(readdirSync(join(dev.root, "vendor/tinkerglass")).every((e) => e.startsWith(".retired-")));
+  assert.match(lines.join("\n"), /1 version\(s\) stay on \/vendor, inert/);
   assert.ok(existsSync(join(dev.root, "data/vendor/tinkerglass/config/background.conf")));
   assert.equal(await status(dev), null);
 });

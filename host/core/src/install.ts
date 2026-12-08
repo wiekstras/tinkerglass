@@ -63,6 +63,8 @@ export interface InstallResult {
   status: TgdStatus | null;
   rolledBack: boolean;
   error?: string;
+  /** the rollback failed or left /vendor writable (also part of error) */
+  rollbackError?: string;
   suspect?: string | null;
 }
 
@@ -227,11 +229,11 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
   if (isHealthy(after)) {
     if (previous && !ram) {
       await retrying(dev, () => tgdOk(dev, "finalize"), 4, log);
-      // tgd keeps a version while a program from it still runs (tg-usbd outlives installs)
+      // a busy version keeps its name; an idle one is retired, its space returns after a restart
       const left = await status(dev).catch(() => null);
       log(left?.other_versions.includes(previous)
-        ? `kept the previous version ${previous} until the next install (a program from it still runs)`
-        : `removed the previous version ${previous}`);
+        ? `kept the previous version ${previous}: a program from it still runs, or see the log`
+        : `retired the previous version ${previous}`);
     }
     log(`${plan.dir} is running and healthy`);
     // the rc is in place; arming is what plants the trigger for the next boot
@@ -253,17 +255,23 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
   const who = suspect(after);
   const error = `the new version did not become healthy${who ? ` (suspect: ${who})` : ""}`;
   log(error);
-  let rolledBack = false;
+  let rolledBack = false, rollbackError: string | undefined;
   if (previous && !ram) {
     log(`rolling back to ${previous}…`);
-    await retrying(dev, () => tgdOk(dev, "stop"), 4, log).catch(() => {});
-    const rb = await tgd(dev, `rollback ${shq(previous)} ${shq(plan.dir)}`);
-    if (rb.ok) {
-      rolledBack = true;
-      await retrying(dev, () => start(dev), 4, log).catch(() => {});
-    } else log(`rollback failed: ${rb.error}`);
+    // tgd stops the session itself, only after checking that this install is still current;
+    // a tgd from before `revert` refuses it, as it would an unknown command
+    const rb = await tgd(dev, `revert ${shq(plan.dir)} ${shq(previous)}`);
+    rolledBack = "swapped" in rb && rb.swapped === true;
+    if (!rb.ok) {
+      rollbackError = `rollback: ${rb.error}`;
+      log(rollbackError);
+    }
+    if (rolledBack) await retrying(dev, () => start(dev), 4, log).catch(() => {});
   }
-  return { ok: false, plan, status: await status(dev).catch(() => null), rolledBack, error, suspect: who };
+  return {
+    ok: false, plan, status: await status(dev).catch(() => null), rolledBack,
+    error: rollbackError ? `${error}; ${rollbackError}` : error, rollbackError, suspect: who,
+  };
 }
 
 /** Whether a running session can switch to `plan` in place (see install). */
@@ -300,6 +308,8 @@ export async function uninstall(dev: Device, purge: boolean, log: (s: string) =>
   log(purge ? "removing tinkerglass, its settings and data…" : "removing tinkerglass (settings and data are kept)…");
   const r = await tgdOk(dev, `uninstall${purge ? " --purge" : ""}`);
   log(`removed${r.ram ? " (including the RAM try)" : ""}; the stock UI is running`);
+  if (Number(r.left) > 0)
+    log(`${r.left} version(s) stay on /vendor, inert (no boot start, nothing runs them): files used since the goggles started are deleted only by an install after a restart`);
 }
 
 export interface ConfigResult {
