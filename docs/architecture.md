@@ -363,8 +363,9 @@ Apply; only pages with such settings have an Apply bar. On closing, the console 
 reload (`run/reload.req`) if a staged write required one. An app opened from Apps then goes in that
 request (`launch <entry id>` after the first line) rather than to the menu: the reload would stop it.
 `tgd` writes it to `run/menu/launch.req` once the new UI's loader reports every module initialised
-and frames drawn. Apps' toggles and actions write `run/menu/launch.req` themselves; a request
-`core.menu` has not taken yet is never replaced. System acts on tinkerglass itself: reboot the goggles, stop
+and frames drawn. Otherwise Apps writes `run/menu/launch.req` itself, and an app closes the console
+only once its request is in. Neither the console nor `tgd` replaces a request `core.menu` has not
+taken yet (`tgc_write_new`: a side file linked in place). System acts on tinkerglass itself: reboot the goggles, stop
 the mods until the next power-on (`run/stop.req`), and turn tinkerglass off for good (the kill
 switch, `state/disabled`, then the same stop). Each ends the app once its request is written; the session
 does the rest. A request that cannot be written keeps the console open with a red note: a Turn off

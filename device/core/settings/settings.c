@@ -388,22 +388,19 @@ static int request(const char *dir, const char *file, const char *what) {
     return 1;
 }
 
-/* link() never replaces: a request core.menu has not taken yet stays whole, and this one waits
- * for it to be taken (core.menu claims requests by renaming them away). */
+/* core.menu claims requests by renaming them away; one it has not taken yet stays whole and
+ * this one waits for it to go. */
 static int launch_id(const char *id) {
-    char p[TGC_PATH_MAX], side[TGC_PATH_MAX + 16], line[TXT + 2];
+    char p[TGC_PATH_MAX], line[TXT + 2];
     tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_LAUNCH_REQ);
-    snprintf(side, sizeof side, "%s.settings", p);
-    int len = snprintf(line, sizeof line, "%s\n", id);
-    int rc = len < 0 || (size_t)len >= sizeof line ? (errno = ENAMETOOLONG, -1) : tgc_write_atomic(side, line, (size_t)len, 0644);
-    for (int64_t t0 = tgc_mono_ms(); rc == 0 && link(side, p) < 0;) {
-        if (errno != EEXIST || tgc_mono_ms() - t0 >= TG_LIMIT_LINK_LAUNCH_TAKE_MS) rc = -1;
-        else tgc_sleep_ms(25);
-    }
-    int err = errno;
-    unlink(side);
+    int len = snprintf(line, sizeof line, "%s\n", id), rc = -1;
+    if (len < 0 || (size_t)len >= sizeof line) errno = ENAMETOOLONG;
+    else
+        for (int64_t t0 = tgc_mono_ms(); (rc = tgc_write_new(p, line, (size_t)len, 0644)) < 0 && errno == EEXIST &&
+                                         tgc_mono_ms() - t0 < TG_LIMIT_LINK_LAUNCH_TAKE_MS;)
+            tgc_sleep_ms(25);
     if (rc < 0) {
-        tgc_log('E', "settings", "cannot request %s: %s", id, err == EEXIST ? "an earlier request was not taken" : strerror(err));
+        tgc_log('E', "settings", "cannot request %s: %s", id, errno == EEXIST ? "an earlier request was not taken" : strerror(errno));
         return 0;
     }
     return 1;
@@ -944,8 +941,9 @@ static int handle_key(tg_ui *ui, console_t *c, const frame_t *f, int key) {
         break;
     }
     case TAB_APPS:
-        if (g_apps[*sel].kind == APP_APP) { c->launch = *sel; return 1; }
-        if (!launch_id(g_apps[*sel].id)) { c->note = "Not started"; c->failed = 1; }
+        if (g_apps[*sel].kind == APP_APP && c->reload) { c->launch = *sel; return 1; }   /* goes with the reload request */
+        if (launch_id(g_apps[*sel].id)) return g_apps[*sel].kind == APP_APP;   /* an app closes the console */
+        c->note = "Not started"; c->failed = 1;
         break;
     case TAB_MODS:
         c->page = *sel;
@@ -1020,8 +1018,6 @@ int main(void) {
         char why[TXT + 20] = "settings\n";
         if (c.launch >= 0) snprintf(why, sizeof why, "settings\nlaunch %s\n", g_apps[c.launch].id);
         request(TG_PATH_RUN, TG_FILE_RELOAD_REQ, why);
-    } else if (c.launch >= 0) {
-        launch_id(g_apps[c.launch].id);
     }
     return 0;
 }

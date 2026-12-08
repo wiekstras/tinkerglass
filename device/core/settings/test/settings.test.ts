@@ -474,6 +474,18 @@ test("a launch request is never replaced before core.menu takes it", () => {
   assert.equal(launched(r), "tools.1\n", "once taken, the next one goes in");
 });
 
+test("an app whose request cannot go keeps the console open, to try again", () => {
+  const r = withMenu();
+  writeFileSync(launchReq(r), "stream.0\n");   // an earlier one no menu takes here
+  const s = screens(r, `${APPS},OK,BACK,BACK`);
+  assert.equal(launched(r), "stream.0\n");
+  assert.deepEqual(s.map((x) => x.note).filter(Boolean), ["Not started"]);
+  assert.deepEqual([s.at(-1)!.title, s.at(-1)!.content], ["Apps", false], "still open: the first Back went to the rail");
+  rmSync(launchReq(r));
+  run(r, `${APPS},OK`);
+  assert.equal(launched(r), "pcdisplay.0\n", "once it is taken, OK again starts it");
+});
+
 test("an app opened after a change that needs a reload goes with the reload request", () => {
   const r = withMenu();
   // Settings, Background (after Stream), a new picture, Back applies it; then Apps, PC Display
