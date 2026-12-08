@@ -55,7 +55,10 @@ its class; `tgd` creates and repairs them at every commit and session start (uma
 units end up identical whatever created a folder first (the ADB shell has umask 000, init 077).
 Host code creates the upload area before it has a `tgd` to run. Commit removes its own stage;
 on error the host tries to remove it. Losing the connection can leave an abandoned upload in
-`/data`; uninstall removes the upload area, including the legacy `stage/`.
+`/data`. An installed `tgd` removes the upload area during uninstall. If a first install never
+published `tgd`, uninstall leaves all stages alone: another host may still be uploading. Once
+the failed uploader has stopped, remove **only** the exact `/data/vendor/tinkerglass/uploads/<uuid>`
+directory in that install's `upload stage:` log line. Never sweep the parent or guess from age.
 A RAM try is a tmpfs that `tgd commit --ram` mounts over
 `/vendor/tinkerglass` itself (creating the empty mount point once); a real install or an uninstall
 unmounts it first.
@@ -203,8 +206,13 @@ extra safety.
 
 An install writes the new version next to the running one (as `.build-<dir>` until it is
 complete) and swaps `current`. Each commit records and returns a fresh install ID, even if it
-reuses the same directory. After a healthy start the host sends `tgd settle <new> <id> arm|disarm`.
-With `/vendor` locked, `tgd` checks the directory, install ID and target (RAM or real) before it
+reuses the same directory. Recommitting a version still awaiting health carries forward its
+rollback target; a RAM try cannot hide a real update while that target is pending. Once the
+healthy finish begins retiring the old files, an identical reinstall has no previous version. The
+supervisor records the directory it actually launched, including after an in-place switch.
+The host waits for that directory's health before sending `tgd settle <new> <id> arm|disarm`.
+With `/vendor` locked, `tgd` checks the directory, install ID, target (RAM or real) and a live
+session's matching healthy report before it
 retires old versions and applies the requested boot setting. A retirement warning does not fail
 an install; failure to restore read-only or apply the boot setting does. The host reports that
 the version started healthy and does not roll it back for a failed finish. If health fails,
@@ -212,12 +220,12 @@ the version started healthy and does not roll it back for a failed finish. If he
 restoring the previous directory returned by commit. An older directory kept for a running
 process is not the rollback target.
 
-**Mixed versions:** updating an old install with a new bundle runs the new staged `tgd` for
-commit. If the bundle itself has an old `tgd`, a new host refuses to finish a real commit that
-did not return an install ID. It never retries a refused guarded verb as `finalize`, `arm`,
-`disarm` or `rollback`. An old host can still run those separate commands on a new `tgd`;
-they have no receipt, so do not run another installer at the same time. Older operand forms of
-`settle`, `revert` or `rollback` are refused rather than treated as unguarded commands.
+**Mixed versions:** bundles using this protocol have `bundle.json` schema 2. The old host
+accepts only schema 1; the new host accepts only schema 2. Both reject the incompatible zip
+when reading it locally, before staging, stopping a session or changing `/vendor`. Use the
+CLI or web installer from the same release as the bundle. Updating an already installed old
+version is supported: commit runs the **new staged binary**, not the one being replaced.
+There is no fallback from a refused `settle` or `revert` to unguarded commands.
 
 An in-place switch restarts the UI and mods, not the session's `tgd`. Its old executable, like
 `tg-usbd` or a mod library still mapped by a child, must stay linked: ext4 refuses to remount
@@ -238,6 +246,10 @@ a restart and a retry. An uninstall holds the exclusive `/vendor` lock from befo
 the session until `current` and the run tree are removed. A starting supervisor holds a shared
 lock until it holds `session.lock`, has cleared stale stop requests and resolved the version.
 Uninstall thus either sees a stoppable session or finishes before that start reads `current`.
+Boot never waits for this lock: on contention it leaves the stock UI running rather than
+sampling BACK late. It does not replant the consumed trigger while an installer may be disarming
+or uninstalling. The installer owns that decision; if it does not re-arm, a host can restore
+boot start explicitly. Manual session admission can wait.
 It retires idle versions and reports how many remain (no `current`, no boot rc).
 In a RAM try the same rules apply inside
 its tmpfs; what it replaced goes when the try ends. Start and boot never remount `/vendor` for

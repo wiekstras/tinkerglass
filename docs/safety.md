@@ -69,6 +69,9 @@ install, BACK not held, fewer than 2 failed starts, and then the switch to permi
 succeeds (I8; after a failed one the next boot tries again). Every early exit decides what the
 *next* boot finds, because the boot that used the trigger consumed it: retry after a bypass or an early
 error; nothing after disarm, the kill switch, a firmware change or the attempt ladder.
+If boot cannot take the install lock immediately, it leaves stock running for that boot. It
+does not wait past the BACK window or race an uninstall to replant the trigger. Unless the
+installer re-arms it, the consumed trigger stays absent until a host restores boot start.
 
 The two files are derived state: `/cache` is wiped by the stock clean-log path, by factory/aging
 scripts, by `fs_mgr` on a mount failure and possibly by an OTA. `tgd boot` plants them before it
@@ -129,7 +132,8 @@ working there; nothing of tinkerglass is validated on them and boot start is off
 | Real install on `/vendor`: atomic swap, labels, `/vendor` read-only afterwards, natartos removed, `/vendor` otherwise byte-identical to stock | **validated on hardware** |
 | In-place switch with a running executable on `/vendor` | **Validated on hardware for the earlier lease-probe build**: the old executable stayed linked at its published path and `/vendor` remounted read-only. This is not a hardware result for later-boot deletion. |
 | Retirement and deletion across boots, an idle or mapping-only version, low space including under a RAM try, a full RAM try | Host-tested only; the tests simulate reboot, free space, the tmpfs and its underlay. **Not yet validated on hardware.** |
-| Per-upload stages, same-content install IDs, stale `settle`/`revert`, read-only and boot-setting failures, concurrent session start and uninstall | Host-tested only. In particular, admission takes a shared `/vendor` lock before any boot gates or changes to the UI; the lock in the boot domain and a real start racing uninstall are **not yet validated on hardware**. |
+| Upload isolation and first-install cleanup, incompatible bundles refused before install, identical retries preserving rollback, health bound to the loaded directory, stale `settle`/`revert`, boot-setting and read-only failures | Host-tested only, including both host/bundle pairings against the previous protocol. **Not yet validated on hardware.** |
+| Session admission racing uninstall; boot skips a contended install lock without waiting for a late BACK window | Host-tested only. Shared locking from the boot domain, the skip and the subsequent trigger state are **not yet validated on hardware**. |
 | Mods and host sessions in `dji_services` | **validated on hardware**, under enforcing (before sessions became permissive) |
 | Boot start: `ctl.loadrc` of the runtime rc, its `on property:` action, `tgd boot` in `dji_services` | **validated on hardware** (kill-switch boot; a boot that takes over the UI, 2026-12-06) |
 | `tg boot on\|off\|never` (the order of arm, disarm and the kill switch) | host-tested (`host/core/test/install.test.ts`, against the host `tgd`); **not yet validated** on hardware |
