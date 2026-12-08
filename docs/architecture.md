@@ -200,7 +200,8 @@ extra safety.
 
 An install writes the new version next to the running one (as `.build-<dir>` until it is
 complete) and swaps `current`. Once the new version reports healthy, the host runs
-`tgd finalize <new>`, which retires the others only while `<new>` is still current. If the
+`tgd settle <new> arm|disarm`: only while `<new>` is still current, it retires the others and
+sets boot start, in one locked step (a tgd from before `settle` rejects it). If the
 health check fails, the host runs `tgd revert <new> <previous>` with the previous directory from
 `commit`: tgd checks that `<new>` is still current, only then stops the session and swaps back
 (a tgd from before `revert` rejects the verb, so nothing is stopped; `rollback` takes no
@@ -222,8 +223,9 @@ So versions replaced since the goggles started take `/vendor` space until a rest
 next install, finalize, rollback or uninstall. A commit short of space reclaims what an earlier
 boot retired; while a version is current the others stay (one may be a pending rollback
 target), with none current they are retired; if that is what would free the space, it asks for
-a restart and a retry. An uninstall runs no session, so it retires every version, busy or not,
-and reports how many stay (no `current`, no boot rc). In a RAM try the same rules apply inside
+a restart and a retry. An uninstall retires every idle version; a busy one (a session may have
+started since its stop) keeps its name. It reports how many stay (no `current`, no boot rc).
+In a RAM try the same rules apply inside
 its tmpfs; what it replaced goes when the try ends. Start and boot never remount `/vendor` for
 cleanup.
 

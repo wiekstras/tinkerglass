@@ -229,7 +229,8 @@ describe("commit", () => {
     const stale = tgd(r, "revert", String(a), String(b));
     assert.equal(stale.ok, false);
     assert.match(String(stale.error), /a later install replaced it/);
-    const res = tgd(withEnv(r, { TG_TEST_REMOUNT_RO_FAIL: "1" }), "revert", String(b), String(a));
+    writeFileSync(join(r.dir, "mounts/ro-fail"), "");
+    const res = tgd(r, "revert", String(b), String(a));
     assert.deepEqual([res.ok, res.swapped, res.current], [false, true, a]);
     assert.match(String(res.error), /rolled back, but \/vendor is NOT read-only/);
   });
@@ -318,7 +319,7 @@ describe("commit", () => {
   test("commands that change the install wait for each other", async () => {
     const r = makeRoot(), locked = join(r.dir, "locked"), release = join(r.dir, "release");
     tgd(r, "commit", stage(r));
-    const holder = spawn("flock", [join(r.dir, "vendor"), "sh", "-c", `: > ${locked}; while [ ! -e ${release} ]; do sleep 0.05; done`], { stdio: "ignore" });
+    const holder = spawn("flock", [join(r.dir, "vendor"), "sh", "-c", ': > "$1"; while [ ! -e "$2" ]; do sleep 0.05; done', "sh", locked, release], { stdio: "ignore" });
     try {
       await until(() => existsSync(locked));
       const before = remounts(r);
@@ -370,16 +371,22 @@ describe("commit", () => {
     assert.equal(readlinkSync(join(r.dir, "vendor/tinkerglass/current")), b);
   });
 
-  test("finalize: bound to the install that asks, and a cleanup failure is reported", () => {
+  test("settle: bound to the install that asks, boot start included; a cleanup failure is a warning", () => {
     const r = makeRoot();
     const a = tgd(r, "commit", stage(r, { version: "0.1.0" })).dir;
     const b = tgd(r, "commit", stage(r, { version: "0.2.0" })).dir;
-    assert.match(String(tgd(r, "finalize", String(a)).error), /a later install replaced it/);
-    const noBoot = tgd(withEnv(r, { TG_TEST_BOOT_ID: "not-an-id" }), "finalize", String(b));
-    assert.equal(noBoot.ok, false);
-    assert.match(String(noBoot.error), /cleanup failed/);
+    const stale = tgd(r, "settle", String(a), "arm");
+    assert.match(String(stale.error), /a later install replaced it/);
+    assert.equal(tgd(r, "status").armed, false, "boot start untouched");
+    const noBoot = tgd(withEnv(r, { TG_TEST_BOOT_ID: "not-an-id" }), "settle", String(b), "arm");
+    assert.deepEqual([noBoot.ok, noBoot.cleanup, noBoot.boot], [true, "failed (see the log)", "armed"]);
     assert.ok(existsSync(join(r.dir, "vendor/tinkerglass", String(a))));
     assert.ok(vendorRo(r));
+    writeFileSync(join(r.dir, "mounts/ro-fail"), "");
+    const ro = tgd(r, "settle", String(b), "disarm");
+    assert.equal(ro.ok, false);
+    assert.match(String(ro.error), /NOT read-only/);
+    assert.equal(tgd(r, "status").armed, true, "no boot start change after a hard failure");
   });
 
   test("revert reports the swap even when the directory could not be synced", () => {
@@ -431,6 +438,28 @@ describe("commit", () => {
     assert.ok(retired(r, a));
     assert.equal(tgd(r, "leave-ram").ok, true);
     assert.deepEqual(vendorEntries(r), []);
+  });
+
+  test("a full RAM try refuses a new version but takes one it already holds", () => {
+    const r = withEnv(makeRoot(), { TG_TEST_RAM_BYTES: "600000" }), pad = { binaries: { menu: Buffer.alloc(200_000) } };
+    const a = tgd(r, "commit", stage(r, { version: "0.1.0", ...pad }), "--ram").dir;
+    assert.equal(tgd(r, "commit", stage(r, { version: "0.2.0", ...pad }), "--ram").ok, true);
+    const full = tgd(r, "commit", stage(r, { version: "0.3.0", ...pad }), "--ram");
+    assert.match(String(full.error), /the RAM try is full/);
+    const again = tgd(r, "commit", stage(r, { version: "0.1.0", ...pad }), "--ram");
+    assert.equal(again.ok, true, JSON.stringify(again));
+    assert.equal(again.dir, a);
+  });
+
+  test("low space with only an unrecognised retired name: no restart advice", () => {
+    const r = makeRoot(), pad = { binaries: { menu: Buffer.alloc(200_000) } };
+    const small = withEnv(r, { TG_TEST_VENDOR_BYTES: String(4 * 1024 * 1024 + 500_000) });
+    tgd(small, "commit", stage(r, { version: "0.1.0", ...pad }));
+    tgd(small, "commit", stage(r, { version: "0.2.0", ...pad }));
+    mkdirSync(join(r.dir, "vendor/tinkerglass", `.retired-${"e".repeat(32)}-`));
+    const full = tgd(small, "commit", stage(r, { version: "0.3.0", ...pad }));
+    assert.match(String(full.error), /not enough space/);
+    assert.doesNotMatch(String(full.error), /restart/);
   });
 
   test("uninstall --purge from the installed tgd works past a broken data dir", () => {

@@ -234,7 +234,9 @@ static void mount_flag(char *out, size_t n, const char *mountpoint) {
 
 int plat_remount(const char *mountpoint, int rw) {
     char p[TGC_PATH_MAX], dir[TGC_PATH_MAX];
-    if (getenv("TG_TEST_REMOUNT_FAIL") || (!rw && getenv("TG_TEST_REMOUNT_RO_FAIL"))) return -1;
+    char rofail[TGC_PATH_MAX];
+    tgc_path(rofail, sizeof rofail, "/mounts/ro-fail");
+    if (getenv("TG_TEST_REMOUNT_FAIL") || (!rw && tgc_exists(rofail))) return -1;
     mount_flag(p, sizeof p, mountpoint);
     snprintf(dir, sizeof dir, "%s", p);
     *strrchr(dir, '/') = 0;
@@ -295,7 +297,8 @@ int plat_mount_tmpfs(const char *path, long bytes) {
     tgc_mkdirs(dir, 0755);
     if (rename(path, under) < 0 || mkdir(path, 0755) < 0) return -1;
     char v[32];
-    snprintf(v, sizeof v, "%ld\n", bytes);
+    const char *test = getenv("TG_TEST_RAM_BYTES");
+    snprintf(v, sizeof v, "%ld\n", test ? atol(test) : bytes);
     return tgc_write_str(p, v);
 }
 
@@ -309,14 +312,15 @@ int plat_umount(const char *path) {
     return unlink(p);
 }
 
-static long long tree_bytes(const char *p) {
+/* `hidden`: a simulated tmpfs counts as what it hides (for the filesystem below it) */
+static long long tree_bytes(const char *p, int hidden) {
     struct stat st;
     if (lstat(p, &st) < 0) return 0;
     if (!S_ISDIR(st.st_mode)) return S_ISREG(st.st_mode) ? st.st_size : 0;
     char c[TGC_PATH_MAX];
-    if (plat_is_tmpfs(p)) {
+    if (hidden && plat_is_tmpfs(p)) {
         mount_file(c, sizeof c, p, ".under");
-        return tree_bytes(c);
+        return tree_bytes(c, 1);
     }
     DIR *d = opendir(p);
     if (!d) return 0;
@@ -325,17 +329,21 @@ static long long tree_bytes(const char *p) {
     while ((e = readdir(d))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         snprintf(c, sizeof c, "%s/%s", p, e->d_name);
-        sum += tree_bytes(c);
+        sum += tree_bytes(c, 1);
     }
     closedir(d);
     return sum;
 }
 
 long long plat_free_bytes(const char *mountpoint) {
-    char p[TGC_PATH_MAX];
+    char p[TGC_PATH_MAX], m[TGC_PATH_MAX];
     tgc_path(p, sizeof p, mountpoint);
+    if (plat_is_tmpfs(p)) {
+        mount_file(m, sizeof m, p, ".tmpfs");
+        return tgc_read_long(m, 0) - tree_bytes(p, 0);
+    }
     const char *cap = getenv("TG_TEST_VENDOR_BYTES");
-    if (cap) return atoll(cap) - tree_bytes(p);
+    if (cap) return atoll(cap) - tree_bytes(p, 1);
     struct statvfs st;
     if (statvfs(p, &st) < 0) return LLONG_MAX;
     return (long long)st.f_bavail * (long long)st.f_frsize;

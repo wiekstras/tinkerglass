@@ -8,7 +8,9 @@
  *   tgd log [-n N]            the ring log
  *   tgd commit <stage> [--ram]  install the staged version (atomic swap); --ram:
  *                             into a tmpfs over /vendor/tinkerglass (until reboot)
- *   tgd finalize [dir]        retire the other versions (after a healthy start; only while dir is current)
+ *   tgd finalize              retire the versions other than current
+ *   tgd settle <dir> arm|disarm  the installer's finish after a healthy start: only while <dir>
+ *                             is current, finalize and set boot start (older tgd reject it)
  *   tgd rollback              swap back to the one other version
  *   tgd revert <from> <to>    the installer's rollback: only while <from> is current, then
  *                             stops the session and swaps to <to> (older tgd reject it)
@@ -344,36 +346,45 @@ static int cmd_config(int argc, char **argv) {
     return 0;
 }
 
-static int cmd_arm(int on) {
+int tgd_arm(int on, char *err, size_t n) {
     char p[TGC_PATH_MAX];
     PJ(p, TG_PATH_STATE, TG_FILE_ARMED);
     if (!on) {
         unlink(p);
-        if (boot_trigger_remove() < 0) return tgd_fail("boot start disarmed, but /cache could not be cleaned");
+        if (boot_trigger_remove() < 0) { snprintf(err, n, "boot start disarmed, but /cache could not be cleaned"); return -1; }
         tgc_log('I', "tgd", "boot start disarmed");
-        return ok();
+        return 0;
     }
-    if (tgd_is_ram()) return tgd_fail("boot start needs a real install, not a RAM one");
+    if (tgd_is_ram()) { snprintf(err, n, "boot start needs a real install, not a RAM one"); return -1; }
     char rc[TGC_PATH_MAX];
     P(rc, TG_PATH_BOOT_RC);
-    if (!tgc_exists(rc)) return tgd_fail("boot start is not installed (%s is missing): reinstall", TG_PATH_BOOT_RC);
+    if (!tgc_exists(rc)) { snprintf(err, n, "boot start is not installed (%s is missing): reinstall", TG_PATH_BOOT_RC); return -1; }
     char d[TGC_PATH_MAX];
     PJ(d, TG_PATH_STATE, TG_FILE_DISABLED);
-    if (tgc_exists(d)) return tgd_fail("the kill switch is on (tgd safe off first)");
+    if (tgc_exists(d)) { snprintf(err, n, "the kill switch is on (tgd safe off first)"); return -1; }
     char a[TGC_PATH_MAX];
     PJ(a, TG_PATH_STATE, TG_FILE_ATTEMPTS);
-    if (tgc_write_long(a, 0) < 0 || tgc_write_str(p, "armed\n") < 0)
-        return tgd_fail("cannot write state: %s", strerror(errno));
+    if (tgc_write_long(a, 0) < 0 || tgc_write_str(p, "armed\n") < 0) {
+        snprintf(err, n, "cannot write state: %s", strerror(errno));
+        return -1;
+    }
     int planted = boot_trigger_plant();
     if (planted < 0) {
         unlink(p);
         if (planted == BOOT_TRIGGER_FOREIGN)
-            return tgd_fail("DJI has a saved command pending in %s for the next boot; not armed "
-                            "(power-cycle once, then arm again)", TG_PATH_CACHE_DIR);
-        return tgd_fail("armed, but the boot trigger could not be planted (see the log); not armed");
+            snprintf(err, n, "DJI has a saved command pending in %s for the next boot; not armed "
+                             "(power-cycle once, then arm again)", TG_PATH_CACHE_DIR);
+        else
+            snprintf(err, n, "armed, but the boot trigger could not be planted (see the log); not armed");
+        return -1;
     }
     tgc_log('I', "tgd", "boot start armed");
-    return ok();
+    return 0;
+}
+
+static int cmd_arm(int on) {
+    char err[300];
+    return tgd_arm(on, err, sizeof err) < 0 ? tgd_fail("%s", err) : ok();
 }
 
 static int cmd_safe(int on) {
@@ -455,7 +466,7 @@ static int cmd_power(const char *what) {
 
 static void usage(void) {
     fputs("usage: tgd boot|start [--detach]|stop|status|log [-n N]|commit <stage> [--ram]|\n"
-          "           finalize [dir]|rollback|revert <from> <to>|uninstall [--purge]|leave-ram|arm|disarm|safe on|off|usb [on|off]|\n"
+          "           finalize|settle <dir> arm|disarm|rollback|revert <from> <to>|uninstall [--purge]|leave-ram|arm|disarm|safe on|off|usb [on|off]|\n"
           "           power reboot|off|config get|set <mod> [key=value ...]|journal <text>|version\n",
           stderr);
 }
@@ -508,7 +519,9 @@ int main(int argc, char **argv) {
         if (argc < 3) { usage(); return 2; }
         return cmd_commit(argv[2], has & 8);
     }
-    if (!strcmp(c, "finalize") && argc <= 3) return cmd_finalize(argc == 3 ? argv[2] : NULL);
+    if (!strcmp(c, "finalize") && argc == 2) return cmd_finalize(NULL, -1);
+    if (!strcmp(c, "settle") && argc == 4 && (!strcmp(argv[3], "arm") || !strcmp(argv[3], "disarm")))
+        return cmd_finalize(argv[2], !strcmp(argv[3], "arm"));
     /* exact operands: a caller of an older syntax must not get an unguarded rollback */
     if ((!strcmp(c, "rollback") && argc == 2) || (!strcmp(c, "revert") && argc == 4) || !strcmp(c, "uninstall")) {
         if (leave_vendor_image(argv) < 0) return tgd_fail("cannot copy tgd out of /vendor to run %s", c);

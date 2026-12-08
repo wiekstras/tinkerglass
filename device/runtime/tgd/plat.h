@@ -30,8 +30,9 @@ int plat_mount_tmpfs(const char *path, long bytes);  /* 0 ok */
 int plat_umount(const char *path);                   /* lazy (MNT_DETACH); 0 ok */
 
 /* Bytes still free for us on the filesystem at `mountpoint`; LLONG_MAX if unknown (a write
- * then reports a full filesystem). Host builds with $TG_TEST_VENDOR_BYTES: that minus the files
- * below the mount point (as on the goggles, a tmpfs's content doesn't count, what it hides does). */
+ * then reports a full filesystem). Host builds: a simulated tmpfs has its mount size
+ * ($TG_TEST_RAM_BYTES if set) minus its content; with $TG_TEST_VENDOR_BYTES, other paths have
+ * that minus the files below them (as on the goggles, what a tmpfs hides counts, not its content). */
 long long plat_free_bytes(const char *mountpoint);
 
 /* This boot's id (/proc/sys/kernel/random/boot_id, without dashes); 0 ok. Host builds:

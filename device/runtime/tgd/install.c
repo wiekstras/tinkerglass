@@ -290,20 +290,19 @@ static int retire(const char *root, const char *boot, const char *name, const ch
     return -1;
 }
 
-/* 1 only for a name exactly as retire() writes it, from a boot other than `boot`. */
-static int retired_earlier(const char *name, const char *boot) {
+/* 1 for a name exactly as retire() writes it from another boot, 0 from this one, -1 malformed. */
+static int retired_boot(const char *name, const char *boot) {
     const char *id = name + strlen(RETIRED), *p = id;
     for (; p < id + 32; p++)
-        if (!isdigit((unsigned char)*p) && (*p < 'a' || *p > 'f')) return 0;
-    if (*p++ != '-' || !isdigit((unsigned char)*p) || (*p == '0' && p[1] != '-')) return 0;
+        if (!isdigit((unsigned char)*p) && (*p < 'a' || *p > 'f')) return -1;
+    if (*p++ != '-' || !isdigit((unsigned char)*p) || (*p == '0' && p[1] != '-')) return -1;
     const char *n = p;
     while (isdigit((unsigned char)*p)) p++;
-    if (p - n > 2 || *p++ != '-' || !version_name(p)) return 0;
+    if (p - n > 2 || *p++ != '-' || !version_name(p)) return -1;
     return strncmp(id, boot, 32) != 0;
 }
 
 #define PRUNE_RETIRE 1   /* idle published versions other than keep1/keep2 */
-#define PRUNE_ALL 2      /* busy ones too: no session runs, nothing launches from them */
 
 /* Always: deletes aborted commits' copies and, once idle, what an earlier boot retired; retires
  * ambiguous legacy names. A busy published version otherwise keeps its name: a session not yet
@@ -334,7 +333,9 @@ static int prune_versions(const char *keep1, const char *keep2, int flags, int *
         if (!strncmp(s, BUILD, strlen(BUILD))) {
             if (tgc_rm_rf(p) < 0) { tgc_log('E', "tgd", "cannot remove %s: %s", s, strerror(errno)); rc = -1; }
         } else if (!strncmp(s, RETIRED, strlen(RETIRED))) {
-            if (!retired_earlier(s, boot)) n++;
+            int r = retired_boot(s, boot);
+            if (r == 0) n++;
+            else if (r < 0) tgc_log('W', "tgd", "kept %s: not a name tgd writes", s);
             else if (busy(p)) tgc_log('I', "tgd", "kept %s: cannot prove all its files are idle", s);
             else if (tgc_rm_rf(p) < 0) { tgc_log('E', "tgd", "cannot remove %s: %s", s, strerror(errno)); rc = -1; }
             else tgc_log('I', "tgd", "removed %s", s);
@@ -342,8 +343,8 @@ static int prune_versions(const char *keep1, const char *keep2, int flags, int *
             int legacy = !strncmp(s, LEGACY, strlen(LEGACY));
             const char *dir = legacy ? s + strlen(LEGACY) : s;
             if (!version_name(dir) || (keep1 && !strcmp(s, keep1)) || (keep2 && !strcmp(s, keep2))) continue;
-            if (!legacy && !(flags & (PRUNE_RETIRE | PRUNE_ALL))) continue;
-            if (!(flags & PRUNE_ALL) && busy(p)) { tgc_log('I', "tgd", "kept %s: cannot prove all its files are idle", s); continue; }
+            if (!legacy && !(flags & PRUNE_RETIRE)) continue;
+            if (busy(p)) { tgc_log('I', "tgd", "kept %s: cannot prove all its files are idle", s); continue; }
             if (retire(root, boot, s, dir) < 0) rc = -1;
             else n++;
         }
@@ -377,7 +378,7 @@ int cmd_commit(const char *stage_arg, int ram) {
             idx_free(&x);
             return tgd_fail("too big for a RAM install (%lld KB)", total / 1024);
         }
-        if (plat_is_tmpfs(root) && plat_free_bytes(TG_PATH_VENDOR_ROOT) < total + 64 * 1024) {
+        if (plat_is_tmpfs(root) && !tgc_is_dir(dst) && plat_free_bytes(TG_PATH_VENDOR_ROOT) < total + 64 * 1024) {
             idx_free(&x);
             return tgd_fail("the RAM try is full (what it replaced stays until it ends): end it, then retry");
         }
@@ -473,7 +474,7 @@ int cmd_commit(const char *stage_arg, int ram) {
     return 0;
 }
 
-int cmd_finalize(const char *expect) {
+int cmd_finalize(const char *expect, int arm) {
     char cur[96];
     if (lock_vendor() < 0) return tgd_fail("cannot lock /vendor: %s", strerror(errno));
     g_ram = tgd_is_ram();
@@ -484,8 +485,14 @@ int cmd_finalize(const char *expect) {
     if (vendor_rw() < 0) { vendor_ro(); return tgd_fail("cannot remount /vendor read-write"); }
     int clean = prune_versions(cur, NULL, PRUNE_RETIRE, NULL) == 0;
     if (vendor_ro() < 0) return tgd_fail("%s/vendor is NOT read-only", clean ? "" : "cleanup failed (see the log); ");
-    if (!clean) return tgd_fail("kept %s, but the cleanup failed (see the log)", cur);
-    printf("{\"ok\":true,\"kept\":\"%s\"}\n", cur);
+    /* /vendor is read-only again: a cleanup failure is a warning, the install stands */
+    char berr[300] = "";
+    if (expect && tgd_arm(arm, berr, sizeof berr) == 0) snprintf(berr, sizeof berr, "%s", arm ? "armed" : "off");
+    printf("{\"ok\":true,\"kept\":\"%s\",\"cleanup\":", cur);
+    tgc_json_str(stdout, clean ? NULL : "failed (see the log)");
+    printf(",\"boot\":");
+    tgc_json_str(stdout, expect ? berr : NULL);
+    printf("}\n");
     return 0;
 }
 
@@ -533,20 +540,21 @@ int cmd_rollback(const char *from, const char *to) {
     return rollback_result(1, other, NULL);
 }
 
-/* Everything goes but the versions: with no session, all are retired (inert: no current, no boot
- * rc), and a tgd in a later boot deletes them. */
+/* Everything goes but the versions: idle ones are retired, busy ones stay published (a session
+ * may have started since the stop); without `current` or a boot rc both are inert, and a later
+ * tgd retires or deletes them. Anything version-like that tgd doesn't recognise stays too. */
 static int rm_vendor_tree(const char *root, int *left) {
     char cur[TGC_PATH_MAX];
     tgc_path(cur, sizeof cur, TG_PATH_CURRENT);
     int fail = unlink(cur) < 0 && errno != ENOENT;
-    if (prune_versions(NULL, NULL, PRUNE_ALL, NULL) < 0) fail = 1;
+    if (prune_versions(NULL, NULL, PRUNE_RETIRE, NULL) < 0) fail = 1;
     DIR *d = opendir(root);
     if (!d) return -1;
     struct dirent *e;
     while ((e = readdir(d))) {
         const char *s = e->d_name;
         if (!strcmp(s, ".") || !strcmp(s, "..")) continue;
-        if (version_name(s) || !strncmp(s, RETIRED, strlen(RETIRED)) || !strncmp(s, LEGACY, strlen(LEGACY))) { (*left)++; continue; }
+        if (s[0] == 'v' || !strncmp(s, RETIRED, strlen(RETIRED)) || !strncmp(s, LEGACY, strlen(LEGACY))) { (*left)++; continue; }
         char p[TGC_PATH_MAX];
         snprintf(p, sizeof p, "%s/%s", root, s);
         if (tgc_rm_rf(p) < 0) fail = 1;
