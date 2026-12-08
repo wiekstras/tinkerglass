@@ -53,6 +53,7 @@
 #define TG_FILE_ATTEMPTS "attempts"
 #define TG_FILE_BUILD "build"
 #define TG_FILE_INSTALL_ID "install_id"
+#define TG_FILE_INSTALL_ID_NEXT "install_id.next"
 #define TG_FILE_LAST_BOOT "last_boot"
 #define TG_FILE_LAST_CRASH "last_crash"
 #define TG_FILE_CACHE_TAG "upgrade_info"

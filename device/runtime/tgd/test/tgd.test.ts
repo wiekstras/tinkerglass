@@ -109,7 +109,8 @@ function tgd(r: Root, ...args: string[]): { ok: boolean; [k: string]: unknown } 
 
 const read = (r: Root, p: string) => (existsSync(join(r.dir, p)) ? readFileSync(join(r.dir, p), "utf8") : "");
 const ctl = (r: Root) => read(r, "props/ctl.log");
-const installId = (r: Root) => read(r, "data/vendor/tinkerglass/state/install_id").trim().split(" ")[1];
+const installId = (r: Root) => ["install_id", "install_id.next"].map(f => read(r, `data/vendor/tinkerglass/state/${f}`).trim().split(" "))
+  .find(([, , dir]) => dir === readlinkSync(join(r.dir, "vendor/tinkerglass/current")))?.[1] ?? "";
 const vendorRo = (r: Root) => !existsSync(join(r.dir, "mounts/vendor.rw"));
 const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
 
@@ -158,6 +159,23 @@ function memWord(r: Root, at: number): number {
 // ---- install transaction -------------------------------------------------------
 
 describe("commit", () => {
+  for (const op of ["replacement commit", "guarded revert"]) test(`a failed ${op} before the swap keeps the current rollback receipt`, () => {
+    const r = makeRoot(), a = tgd(r, "commit", stage(r)), b = tgd(r, "commit", stage(r, { version: "0.2.0" }));
+    const block = join(r.dir, "vendor/tinkerglass/.current.new");
+    if (op === "replacement commit") {
+      mkdirSync(block);
+      assert.match(String(tgd(r, "commit", stage(r, { version: "0.3.0" })).error), /swap current/);
+      rmSync(block, { recursive: true });
+    } else {
+      const fail = tgd(withEnv(r, { TG_TEST_REMOUNT_FAIL: "1" }), "revert", String(b.dir), String(b.install_id), String(a.dir));
+      assert.equal(fail.swapped, false);
+    }
+    assert.equal(tgd(r, "status").dir, b.dir);
+    assert.equal(installId(r), b.install_id);
+    const retry = tgd(r, "commit", stage(r, { version: "0.2.0" }));
+    assert.equal(retry.previous, a.dir);
+    assert.equal(tgd(r, "revert", String(b.dir), String(retry.install_id), String(a.dir)).current, a.dir);
+  });
   test("an identical pending update returns its idle rollback target to the second installer", async () => {
     const r = makeRoot();
     const a = tgd(r, "commit", stage(r)).dir;
@@ -466,12 +484,13 @@ describe("commit", () => {
     const a = tgd(r, "commit", stage(r, { version: "0.1.0" })).dir;
     const b = tgd(r, "commit", stage(r, { version: "0.2.0" })).dir;
     const cur = join(r.dir, "vendor/tinkerglass/current");
+    const id = installId(r);
     for (const bad of [() => writeFileSync(cur, "not a symlink"), () => symlinkSync(`${b}/`, cur)]) {
       unlinkSync(cur);
       bad();
       assert.equal(tgd(r, "finalize").ok, false);
       assert.equal(tgd(r, "commit", stage(r, { version: "0.3.0" })).ok, false);
-      assert.equal(tgd(r, "revert", String(b), installId(r), String(a)).ok, false);
+      assert.equal(tgd(r, "revert", String(b), id, String(a)).ok, false);
       assert.ok(existsSync(join(r.dir, "vendor/tinkerglass", String(a))) && existsSync(join(r.dir, "vendor/tinkerglass", String(b))));
     }
   });

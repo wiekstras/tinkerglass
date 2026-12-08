@@ -52,6 +52,7 @@
     "attempts": "attempts",
     "build": "build",
     "install_id": "install_id",
+    "install_id_next": "install_id.next",
     "last_boot": "last_boot",
     "last_crash": "last_crash",
     "cache_tag": "upgrade_info",
