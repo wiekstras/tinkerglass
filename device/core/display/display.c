@@ -525,7 +525,7 @@ typedef struct {
     tg_status status;
 } badge_source;
 
-static badge_source g_bsrc[TG_STATUS_BADGE_MAX];
+static badge_source g_bsrc[BADGE_SOURCES_MAX];
 static int g_nbsrc;
 static badge_show g_badge_mode;
 /* Ownership passes to the UI until it releases pending; drawn is what actually reached the screen. */
@@ -533,13 +533,14 @@ static badge_state g_badge_drawn;
 static struct { badge_state state; uint32_t px[TG_STATUS_BADGE_W * TG_STATUS_BADGE_H]; } g_badge_job;
 static int g_badge_pending;
 static void *g_badge_group, *g_badge_parent, *g_badge_raw;
+static void *g_badge_spare;   /* a bitmap a failed construction left: the retry reuses it, not a new one */
 
 static void badge_load(void) {
     static char text[65536];
     char p[300];
     snprintf(p, sizeof p, "%s/%s", TG_PATH_CURRENT, TG_FILE_SETTINGS);
     if (tg_status_read(p, text, sizeof text) < 0) return;
-    badge_decl decl[TG_STATUS_BADGE_MAX];
+    badge_decl decl[BADGE_SOURCES_MAX];
     g_nbsrc = badge_declarations(text, decl);
     for (int i = 0; i < g_nbsrc; i++) {
         const char *id = decl[i].id;
@@ -583,11 +584,12 @@ static int badge_copy(void *raw) {
 static void *badge_card(void *root) {
     XPoint sz = { TG_STATUS_BADGE_W, TG_STATUS_BADGE_H }, dl = { 0, 0 };
     XRect area = { 0, 0, TG_STATUS_BADGE_W, TG_STATUS_BADGE_H };
-    void *raw = E.create_bmp(EW_FMT_RGBA, sz, dl, 1);
+    void *raw = g_badge_spare ? g_badge_spare : E.create_bmp(EW_FMT_RGBA, sz, dl, 1);
+    g_badge_spare = NULL;
     unsigned char *res = raw ? E.new_obj(E.vmt_res_bmp, 0) : NULL;
     void *view = res ? E.new_obj(E.vmt_image, 0) : NULL;
     void *group = view ? E.new_obj(E.vmt_group, 0) : NULL;
-    if (!group || badge_copy(raw) < 0) return NULL;
+    if (!group || badge_copy(raw) < 0) { g_badge_spare = raw; return NULL; }
     unsigned char *rb = raw;
     *(void **)(res + 40) = raw;
     *(int *)(res + 48) = *(int *)(rb + 12);

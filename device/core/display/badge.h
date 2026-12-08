@@ -27,7 +27,11 @@ typedef struct {
     int order, n;
 } badge_decl;
 
-static inline int badge_declarations(char *text, badge_decl out[TG_STATUS_BADGE_MAX]) {
+/* Mods whose pills the badge reads, lowest Home order first. More than the badge's four pills:
+ * show active drops idle ones, so a later mod's coloured pill must still be read. */
+#define BADGE_SOURCES_MAX 32
+
+static inline int badge_declarations(char *text, badge_decl out[BADGE_SOURCES_MAX]) {
     badge_decl home = {0};
     int n = 0;
     char *save = NULL;
@@ -44,8 +48,8 @@ static inline int badge_declarations(char *text, badge_decl out[TG_STATUS_BADGE_
             snprintf(home.glyph[home.n++], sizeof home.glyph[0], "%s", strsep(&glyph, "|"));
         int at = n;
         while (at && out[at - 1].order > home.order) at--;
-        if (at == TG_STATUS_BADGE_MAX) continue;
-        if (n < TG_STATUS_BADGE_MAX) n++;
+        if (at == BADGE_SOURCES_MAX) continue;
+        if (n < BADGE_SOURCES_MAX) n++;
         for (int i = n - 1; i > at; i--) out[i] = out[i - 1];
         out[at] = home;
     }

@@ -61,12 +61,24 @@ int main(void) {
         } else if (!strncmp(line, "px ", 3)) {
             int x, y;
             if (sscanf(line + 3, "%d %d", &x, &y) == 2) printf("%08x\n", px[y * W + x]);
-        } else if (!strncmp(line, "schema ", 7)) {
-            char *text = line + 7;
+        } else if (!strncmp(line, "schema ", 7) || !strncmp(line, "declared ", 9)) {
+            /* declared <dir> <schema>: the badge from those mods' status files in dir, as core.display reads them */
+            int declared = line[0] == 'd';
+            char *dir = line + 9, *text = declared ? strchr(dir, ' ') : line + 7;
+            if (!text) continue;
+            if (declared) *text++ = 0;
             for (char *c = text; *c; c++) if (*c == ';') *c = '\n';
-            badge_decl d[TG_STATUS_BADGE_MAX];
+            badge_decl d[BADGE_SOURCES_MAX];
             int nd = badge_declarations(text, d);
-            for (int i = 0; i < nd; i++) printf("%s:%s:%s\n", d[i].id, d[i].file, d[i].glyph[0]);
+            for (int i = 0; i < nd && !declared; i++) printf("%s:%s:%s\n", d[i].id, d[i].file, d[i].glyph[0]);
+            for (int i = 0; i < nd && declared; i++) {
+                char p[4608];
+                struct stat file = {0};
+                tg_status status;
+                snprintf(p, sizeof p, "%s/%s", dir, d[i].file);
+                int live = tg_status_load(p, &file, &status) >= 0 && tg_status_writer_alive(&status);
+                badge_add(&st, (const char (*)[16])d[i].glyph, d[i].n, live ? &status : NULL, show);
+            }
         } else if (!strncmp(line, "load ", 5)) {
             static struct stat last;
             static tg_status status;

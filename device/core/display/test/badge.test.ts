@@ -123,10 +123,19 @@ test("a status counts while its writer lives: pid and start time, not a zombie o
   assert.equal(alive("pid=77", "absent"), "alive=0", "gone");
 });
 
-test("a pill declaration can omit the Home glyph; Home order wins even at capacity", () => {
+test("a pill declaration can omit the Home glyph; every declaring mod is read, in Home order", () => {
   const mod = (id: string, order: number) => `mod\t${id}\t${id};home\t${id}\t${order}\t\t${id}.status\tLabel\t\t;pills\t${id}\twifi`;
   const schema = ["aa", "bb", "cc", "dd", "ee"].map((id, i) => mod(id, 5 - i)).join(";");
-  assert.deepEqual(run([`schema ${schema}`]), ["ee:ee.status:wifi", "dd:dd.status:wifi", "cc:cc.status:wifi", "bb:bb.status:wifi"]);
+  assert.deepEqual(run([`schema ${schema}`]),
+    ["ee:ee.status:wifi", "dd:dd.status:wifi", "cc:cc.status:wifi", "bb:bb.status:wifi", "aa:aa.status:wifi"]);
+});
+
+test("show active finds a coloured pill behind four idle mods", () => {
+  const mod = (id: string, order: number) => `mod\t${id}\t${id};home\t${id}\t${order}\t\t${id}.status\tLabel\t\t;pills\t${id}\twifi`;
+  const schema = ["aa", "bb", "cc", "dd", "ee"].map((id, i) => mod(id, i + 1)).join(";");
+  writeFileSync(join(TMP, "ee.status"), "pill=cast green -\n");
+  const s = slots(["show active", `declared ${TMP} ${schema}`]);
+  assert.deepEqual([s.glyph, s.tone], [[CAST], [GREEN]]);
 });
 
 test("only changes to drawn pills dirty the badge", () => {
