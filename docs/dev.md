@@ -97,6 +97,10 @@ old top-level names (`tg build`, `tg push`, …) still work but are no longer li
 
 ## CI, releases
 
+The two executable/mmap lease tests need an executable, non-overlay filesystem at `$TMPDIR`
+(normally `/tmp`) or `/dev/shm`. Native tests skip just those two with a reason when neither
+qualifies; `./tg dev test --container` provides an executable tmpfs.
+
 - [ci.yml](../.github/workflows/ci.yml): checks, tests, device build, static site; artifacts
   `bundle` and `site`. It runs once per push to a pull request and on main; a branch without a PR
   runs by hand (`gh workflow run ci.yml --ref <branch>`). PR and main push builds are versioned

@@ -11,7 +11,7 @@ import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } f
 import { firmwareInfo } from "../src/contract.ts";
 import { status, tgdOk } from "../src/tgd.ts";
 import { install, reloadSession, setBootMode, startSession, uninstall } from "../src/install.ts";
-import { isRunning, sessionView } from "../src/session.ts";
+import { isRunning, kv, sessionView } from "../src/session.ts";
 import { validateManifest } from "../src/manifest.ts";
 import { FakeGoggles } from "./fake.ts";
 import { connected } from "../src/selinux.ts";
@@ -203,7 +203,8 @@ test("an update switches the running session to the new version, without the sto
   const s = await status(dev);
   assert.equal(s?.version, "0.2.0");
   assert.ok(sessionView(s).ui !== before, "a new UI");
-  assert.deepEqual(s?.other_versions, [first.plan.dir], "the same supervisor still runs from the old version");
+  assert.ok(kv(first.status?.session.info).tgd > 0);
+  assert.equal(kv(s?.session.info).tgd, kv(first.status?.session.info).tgd, "the same supervisor still runs");
   assert.equal(s?.vendor_ro, true);
 });
 

@@ -35,12 +35,9 @@ const vendorEntries = (r: Root) => readdirSync(join(r.dir, "vendor/tinkerglass")
 const retired = (r: Root, dir: unknown) =>
   vendorEntries(r).some((e) => new RegExp(`^\\.retired-[0-9a-f]{32}-\\d+-${String(dir).replace(/\./g, "\\.")}$`).test(e));
 
-/** A base directory where a write lease sees executed and mapped files: not overlayfs (a lease
- *  there is taken on the overlay inode while the mapping holds the real one) and not noexec
- *  (LD_PRELOAD, exec). None of the candidates qualifying fails the test instead of skipping it. */
-function leaseBase(): string {
+function leaseBase(info = readFileSync("/proc/self/mountinfo", "utf8")): string | null {
   const unesc = (s: string) => s.replace(/\\([0-7]{3})/g, (_, o: string) => String.fromCharCode(parseInt(o, 8)));
-  const mounts = readFileSync("/proc/self/mountinfo", "utf8").trim().split("\n").map((l) => {
+  const mounts = info.trim().split("\n").map((l) => {
     const [pre, post] = l.split(" - ");
     const f = pre.split(" ");
     return { point: unesc(f[4]), opts: f[5].split(","), fstype: post.split(" ")[0] };
@@ -52,8 +49,10 @@ function leaseBase(): string {
     const m = under.reduce((best, x) => (x.point.length >= best.point.length ? x : best));
     if (m.fstype !== "overlay" && !m.opts.includes("noexec")) return base;
   }
-  throw new Error("no temporary directory supports leases on executed and mapped files (overlayfs or noexec)");
+  return null;
 }
+
+const leasePrerequisite = "needs an executable non-overlay temp directory; ./tg dev test --container supplies one";
 
 interface Root {
   dir: string;
@@ -125,8 +124,14 @@ function session(r: Root, mode: "boot" | "start"): ChildProcess {
 }
 
 const exited = (c: ChildProcess) => new Promise<number | null>((res) => {
-  if (c.exitCode !== null) res(c.exitCode); else c.on("exit", (code) => res(code));
+  if (c.exitCode !== null || c.signalCode !== null) res(c.exitCode); else c.once("exit", (code) => res(code));
 });
+
+async function finishUninstall(remove: ChildProcess, met: boolean) {
+  if (met) { await exited(remove); return; }
+  if (remove.exitCode === null && remove.signalCode === null) remove.kill("SIGKILL");
+  await until(() => remove.exitCode !== null || remove.signalCode !== null, 2000);
+}
 
 async function withHealthy(r: Root, check: () => void) {
   const worker = session(r, "start");
@@ -227,6 +232,21 @@ describe("commit", () => {
     } finally { worker.kill(); await exited(worker); }
   });
 
+  test("overlay tmp and noexec shm have no executable lease-test base", () => {
+    assert.equal(leaseBase("1 0 0:1 / / rw - overlay overlay rw\n2 1 0:2 / /dev/shm rw,noexec - tmpfs tmpfs rw"), null);
+  });
+
+  test("an uninstall whose FIFO rendezvous was missed is reaped", async () => {
+    const r = makeRoot(), tag = join(r.dir, CACHE, "upgrade_info");
+    assert.equal(tgd(r, "commit", stage(r)).ok, true);
+    mkdirSync(dirname(tag), { recursive: true });
+    assert.equal(spawnSync("mkfifo", [tag]).status, 0);
+    const remove = spawn(TGD, ["uninstall"], { env: r.env, stdio: "ignore" });
+    let timedOut = false;
+    const guard = setTimeout(() => { timedOut = true; remove.kill("SIGKILL"); }, 1500);
+    try { await finishUninstall(remove, false); } finally { clearTimeout(guard); }
+    assert.equal(timedOut, false, "cleanup needed the test watchdog");
+  });
   for (const op of ["replacement commit", "guarded revert"]) test(`a failed ${op} before the swap keeps the current rollback receipt`, () => {
     const r = makeRoot(), a = tgd(r, "commit", stage(r)), b = tgd(r, "commit", stage(r, { version: "0.2.0" }));
     const block = join(r.dir, "vendor/tinkerglass/.current.new");
@@ -326,13 +346,14 @@ describe("commit", () => {
     mkdirSync(dirname(tag), { recursive: true });
     assert.equal(spawnSync("mkfifo", [tag]).status, 0);
     const remove = spawn(TGD, ["uninstall"], { env: r.env, stdio: "ignore" });
-    let writer: number | undefined, start: ChildProcess | undefined;
+    let writer: number | undefined, start: ChildProcess | undefined, met = false;
     try {
       await until(() => {
         try { writer = openSync(tag, constants.O_WRONLY | constants.O_NONBLOCK); return true; }
         catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENXIO") throw e; return false; }
       });
       start = session(r, "start");
+      met = true;
       const fds = `/proc/${start.pid}/fd`;
       await until(() => read(r, "ui.log").length > 0 || readdirSync(fds).some(fd => {
         try { return readlinkSync(join(fds, fd)) === join(r.dir, "vendor"); }
@@ -345,8 +366,8 @@ describe("commit", () => {
       assert.equal(existsSync(join(r.dir, "data/vendor/tinkerglass/run/session.lock")), false);
     } finally {
       if (writer !== undefined) closeSync(writer);
+      await finishUninstall(remove, met);
       if (start && start.exitCode === null) { start.kill(); await exited(start); }
-      await exited(remove);
     }
   });
   test("installs, swaps current, leaves /vendor read-only, creates data dirs", () => {
@@ -435,8 +456,10 @@ describe("commit", () => {
     assert.match(String(res.error), /rolled back, but \/vendor is NOT read-only/);
   });
 
-  test("finalize keeps the switched session's executable linked until it stops", async () => {
-    const r = makeRoot(leaseBase()), run = "data/vendor/tinkerglass/run", binaries = { "bin/tgd": readFileSync(TGD) };
+  test("finalize keeps the switched session's executable linked until it stops", async t => {
+    const base = leaseBase();
+    if (!base) return t.skip(leasePrerequisite);
+    const r = makeRoot(base), run = "data/vendor/tinkerglass/run", binaries = { "bin/tgd": readFileSync(TGD) };
     const first = tgd(r, "commit", stage(r, { binaries }));
     const exe = join(r.dir, "vendor/tinkerglass", String(first.dir), "bin/tgd");
     const info = () => read(r, `${run}/session`);
@@ -460,8 +483,10 @@ describe("commit", () => {
     assert.ok(vendorRo(r));
   });
 
-  test("a mapping alone pins a version without making the next install roll back to it", async () => {
-    const r = makeRoot(leaseBase()), so = join(BIN_DIR, "pin.so");
+  test("a mapping alone pins a version without making the next install roll back to it", async t => {
+    const base = leaseBase();
+    if (!base) return t.skip(leasePrerequisite);
+    const r = makeRoot(base), so = join(BIN_DIR, "pin.so");
     assert.equal(spawnSync("cc", ["-shared", "-fPIC", "-x", "c", "/dev/null", "-o", so]).status, 0);
     const a = tgd(r, "commit", stage(r, { binaries: { "lib/loader.so": readFileSync(so) } })).dir;
     const mapped = join(r.dir, "vendor/tinkerglass", String(a), "lib/loader.so");
@@ -666,7 +691,7 @@ describe("commit", () => {
   });
 
   test("uninstall --purge from the installed tgd works past a broken data dir", () => {
-    const r = makeRoot(leaseBase());
+    const r = makeRoot();
     const v = tgd(r, "commit", stage(r, { binaries: { "bin/tgd": readFileSync(TGD) } })).dir;
     const cfg = join(r.dir, "data/vendor/tinkerglass/config");
     rmSync(cfg, { recursive: true });
