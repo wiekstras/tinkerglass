@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, globSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
-import { sha256Hex, writeBundle, type BundleMeta, type BundleMod, type FileEntry, type Label } from "../../core/src/bundle.ts";
+import { BUNDLE_SCHEMA, sha256Hex, writeBundle, type BundleMeta, type BundleMod, type FileEntry, type Label } from "../../core/src/bundle.ts";
 import { dirName, isCore, modRoot, preloadPath, validateManifest, type BuildUnit, type Manifest } from "../../core/src/manifest.ts";
 import device from "../../../contract/device.json" with { type: "json" };
 import { gen } from "./gen.ts";
@@ -244,7 +244,7 @@ export async function build(
     return { path: p, sha256: await sha256Hex(bytes), size: bytes.length, mode: f.mode, label: f.label };
   };
   const meta: BundleMeta = {
-    schema: 1,
+    schema: BUNDLE_SCHEMA,
     name: "tinkerglass",
     version,
     sdk: device.sdk,

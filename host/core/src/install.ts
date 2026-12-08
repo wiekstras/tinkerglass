@@ -87,6 +87,7 @@ async function upload(dev: Device, stage: string, plan: Plan, opts: InstallOpts)
 async function uploadAndCommit(dev: Device, plan: Plan, opts: InstallOpts) {
   const ram = opts.target === "ram", stage = devPath("uploads", crypto.randomUUID());
   const m = device.tree.data.mode, root = shq(device.paths.data_root), uploads = shq(device.paths.uploads);
+  opts.log(`upload stage: ${stage}`);
   await shOk(dev, `umask 022; [ ! -L ${root} ] && mkdir -p -m ${m} ${root} && [ ! -L ${uploads} ] && mkdir -p -m ${m} ${uploads} && mkdir -m ${m} ${shq(stage)}`);
   try {
     await upload(dev, stage, plan, opts);
@@ -230,7 +231,7 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
   log(`waiting for the health check (${device.limits.health_check_s} s after the UI started)…`);
   const after = await waitHealthy(dev, {
     log, timeoutMs: opts.healthTimeoutMs, progress: opts.session, running: opts.running,
-    notUi: switched ? oldUi : undefined,
+    notUi: switched ? oldUi : undefined, dir: plan.dir,
   });
 
   opts.step?.("finish");
@@ -314,7 +315,12 @@ async function requestSwitch(dev: Device, log: (s: string) => void): Promise<boo
 export async function uninstall(dev: Device, purge: boolean, log: (s: string) => void): Promise<{ left: number | null }> {
   requirePermissive(dev);
   const s = await status(dev);
-  if (!s) { log("nothing installed"); return { left: null }; }
+  if (!s) {
+    log("nothing installed");
+    if ((await dev.sh(`[ -d ${shq(device.paths.uploads)} ]`)).code === 0)
+      log("uploads left alone: remove an abandoned upload only by its exact upload stage path in the failed install log, after its host has stopped");
+    return { left: null };
+  }
   log(purge ? "removing tinkerglass, its settings and data…" : "removing tinkerglass (settings and data are kept)…");
   const r = await tgdOk(dev, `uninstall${purge ? " --purge" : ""}`);
   const left = typeof r.left === "number" ? r.left : null;

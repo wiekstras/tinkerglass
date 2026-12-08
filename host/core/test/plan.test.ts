@@ -31,7 +31,7 @@ async function fixture() {
     schema: 2, id, name: id, version: "1.0.0", summary: "core", build: { preload: { src: ["x.c"] } },
   });
   const meta: BundleMeta = {
-    schema: 1, name: "tinkerglass", version: "0.1.0", sdk: 1,
+    schema: 2, name: "tinkerglass", version: "0.1.0", sdk: 1,
     runtime: {
       files: [await entry("bin/tgd", "tgd", "exec", "0755"), await entry("lib/loader.so", "loader", "lib"),
         await entry("boot.rc", "boot rc", "file")],
@@ -72,6 +72,13 @@ test("bundle round trip verifies hashes and rejects tampering", async () => {
   assert.equal(b.meta.mods.length, 5);
   const zip = writeBundle(b.meta, new Map([...b.files].map(([k, v]) => [k, k === "core/menu.so" ? enc("evil") : v])));
   await assert.rejects(readBundle(zip, "local"), /mismatch/);
+});
+
+test("receipt-protocol bundles cannot be mistaken for legacy installs", async () => {
+  const b = await fixture();
+  const legacy = writeBundle(Object.assign({}, b.meta, { schema: 1 }), b.files);
+  await assert.rejects(() => readBundle(legacy, "local"), /unsupported bundle format/);
+  assert.equal(b.meta.schema, 2);
 });
 
 test("selection adds core modules and requirements; defaults skip experimental mods", async () => {

@@ -119,6 +119,7 @@ export interface WatchOpts {
   running?: (s: TgdStatus) => void;
   /** a UI pid to ignore (the one before a reload) */
   notUi?: number | null;
+  dir?: string;
 }
 
 /** How long a session that was never seen running may take to appear before it counts as
@@ -138,7 +139,8 @@ export async function waitHealthy(dev: Device, o: WatchOpts): Promise<TgdStatus 
       let s: TgdStatus | null = r.status;
       const v = sessionView(s);
       // a reload: the old UI's report still stands until tgd swapped it
-      if (o.notUi && v.ui === o.notUi && s) s = { ...s, session: { ...s.session, info: null, health: null } };
+      if (s && ((o.notUi && v.ui === o.notUi) || (o.dir && !s.session.info?.split(/\s+/).includes(`dir=${o.dir}`))))
+        s = { ...s, session: { ...s.session, info: null, health: null } };
       last = s;
       const phase = sessionPhase(s);
       o.progress?.({

@@ -39,7 +39,7 @@ async function bundle(version: string) {
   };
   const txt = (s: string) => new TextEncoder().encode(s);
   const meta: BundleMeta = {
-    schema: 1, name: "tinkerglass", version, sdk: 1,
+    schema: 2, name: "tinkerglass", version, sdk: 1,
     runtime: {
       files: [
         await entry("bin/tgd", new Uint8Array(readFileSync(TGD)), "exec", "0755"),   // the host build runs "on the device"
@@ -119,6 +119,41 @@ test("a real commit without an install ID never falls back to unguarded finish c
   assert.equal(res.ok, false);
   assert.match(String(res.error), /did not return an install ID/);
   assert.ok(!dev.commands.some(c => / (start|settle|finalize|arm|revert|rollback)\b/.test(c)));
+});
+
+test("an older UI starting just before commit cannot pass the update health check", async () => {
+  const dev = await goggles(), opts = { firmware: fw, target: "vendor" as const, log: quiet };
+  const a = await install(dev, await bundle("0.1.0"), { mods: [], bootStart: false }, opts);
+  await tgdOk(dev, "stop");
+  const shell = dev.sh.bind(dev);
+  dev.sh = async cmd => {
+    if (cmd.includes(" commit ")) {
+      dev.sh = shell;
+      assert.equal((await startSession(dev, opts)).ok, true);
+    }
+    return shell(cmd);
+  };
+  const res = await install(dev, await bundle("0.2.0"), { mods: [], bootStart: true }, { ...opts, healthTimeoutMs: 1500 });
+  assert.equal(res.ok, false);
+  assert.equal(res.rolledBack, true);
+  assert.equal(res.status?.dir, a.plan.dir);
+  assert.equal(res.status?.armed, false);
+});
+
+test("abandoned first upload names its own stage for cleanup without removing another upload", async () => {
+  const dev = await goggles(), lines: string[] = [];
+  const shell = dev.sh.bind(dev);
+  let file = "";
+  const payload = await bundle("0.1.0");
+  dev.push = async path => { file = path; dev.sh = async () => { throw Error("disconnected"); }; throw Error("disconnected"); };
+  await assert.rejects(() => install(dev, payload, { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: s => lines.push(s) }), /disconnected/);
+  dev.sh = shell;
+  const stage = file.split("/files/")[0];
+  assert.ok(lines.some(s => s.includes(stage)), lines.join("\n"));
+  const other = join(dev.root, dirname(stage), "another-upload"); mkdirSync(other);
+  await uninstall(dev, true, s => lines.push(s));
+  assert.ok(lines.some(s => s.includes("abandoned upload")));
+  assert.ok(existsSync(other));
 });
 
 test("SELinux: switched once, when the connection opens; no operation probes or switches it again", async () => {

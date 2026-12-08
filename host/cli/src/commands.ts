@@ -200,8 +200,8 @@ async function usbIfWanted(dev: Device, a: Args, out: Out): Promise<Device> {
 async function installCmd(a: Args, out: Out, target: "vendor" | "ram"): Promise<number> {
   const pr = flagStr(a, "pr");
   if (pr !== undefined) return withPrBundle(a, out, pr, () => installCmd(a, out, target));
-  const dev = await connectDevice(serial(a));
   const bundle = await loadBundle(a, out);
+  const dev = await connectDevice(serial(a));
   const fw = deviceFirmware(dev);
   if (fw.status !== "supported") out(`warning: firmware ${fw.version ?? "unknown"} is ${fw.status}; only ${fw.latest} is supported`);
   const cur = await status(dev);
