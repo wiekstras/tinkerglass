@@ -353,6 +353,8 @@ static volatile uint32_t g_pop_have;         /* the frame the bitmap holds (0: n
 /* UI thread only */
 static void *g_pop_view, *g_pop_raw, *g_pop_group, *g_pop_parent;
 static popmap *g_pop_pm;                     /* the popup the view shows */
+static void *g_pop_spare;                    /* a bitmap a failed popup left, for the next of its size */
+static XPoint g_pop_spare_sz;
 
 typedef int (*needs_update_fn)(void *root);
 __attribute__((visibility("default"))) int CoreRoot__DoesNeedUpdate(void *root) {
@@ -429,14 +431,20 @@ static void popup_apply(void *arg) {
     tg_popup_rect a = { 0, 0, hd->w, hd->h };
     if (!g_pop_view) {
         XPoint sz = { hd->w, hd->h }, dl = { 0, 0 };
-        void *raw = E.create_bmp(EW_FMT_RGBA, sz, dl, 1);
+        void *raw = g_pop_spare && g_pop_spare_sz.x == sz.x && g_pop_spare_sz.y == sz.y ? g_pop_spare
+                                                                                         : E.create_bmp(EW_FMT_RGBA, sz, dl, 1);
+        if (raw == g_pop_spare) g_pop_spare = NULL;
         unsigned char *res = raw ? E.new_obj(E.vmt_res_bmp, 0) : NULL;
         void *view = res ? E.new_obj(E.vmt_image, 0) : NULL;
         void *group = view ? E.new_obj(E.vmt_group, 0) : NULL;
         /* a failure is not retried for this frame (no log line every 20 ms); no ack, so the app
          * goes full screen */
-        if (!group) { TG_LOG(H, TG_WARN, "popup: no bitmap, view or group"); goto failed; }
-        if (popup_copy(raw, hd, a) < 0) { TG_LOG(H, TG_WARN, "popup: bitmap not writable"); goto failed; }
+        const char *why = !group ? "no bitmap, view or group" : popup_copy(raw, hd, a) < 0 ? "bitmap not writable" : NULL;
+        if (why) {
+            TG_LOG(H, TG_WARN, "popup: %s", why);
+            if (raw) { g_pop_spare = raw; g_pop_spare_sz = sz; }   /* no call to free one: the next reuses it */
+            goto failed;
+        }
         /* a ResourcesBitmap around the raw bitmap, as core.menu does for its icons */
         unsigned char *rb = raw;
         *(void **)(res + 40) = raw;
