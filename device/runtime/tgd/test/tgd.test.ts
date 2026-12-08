@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
@@ -344,7 +344,7 @@ describe("commit", () => {
     const a = tgd(r, "commit", stage(r, { version: "0.1.0" })).dir;
     const b = tgd(r, "commit", stage(r, { version: "0.2.0" })).dir;
     const cur = join(r.dir, "vendor/tinkerglass/current");
-    rmSync(cur);
+    unlinkSync(cur);
     writeFileSync(cur, "not a symlink");
     assert.equal(tgd(r, "finalize").ok, false);
     assert.equal(tgd(r, "commit", stage(r, { version: "0.3.0" })).ok, false);
