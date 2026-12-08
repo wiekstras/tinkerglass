@@ -856,8 +856,13 @@ describe("start", () => {
     writeFileSync(join(run, "reload.req"), "settings\nlaunch pcdisplay.0\n");
     await until(() => read(r, "ui.log").split("\n").filter((l) => l.startsWith("start")).length === 2);
     assert.ok(!existsSync(join(run, "menu/launch.req")), "not while the new UI has drawn nothing");
+    writeFileSync(join(run, "menu/launch.req"), "host.0\n");   // a host's request the menu has not taken
+    await until(() => read(r, "data/vendor/tinkerglass/run/health").includes("frames=12"));
+    await sleep(600);   // tgd polls every 200 ms: it has tried by now
+    assert.equal(readFileSync(join(run, "menu/launch.req"), "utf8"), "host.0\n", "never replaced");
+    rmSync(join(run, "menu/launch.req"));
     await until(() => existsSync(join(run, "menu/launch.req")));
-    assert.equal(readFileSync(join(run, "menu/launch.req"), "utf8"), "pcdisplay.0\n");
+    assert.equal(readFileSync(join(run, "menu/launch.req"), "utf8"), "pcdisplay.0\n", "handed over once the other is taken");
     rmSync(join(run, "menu/launch.req"));
     writeFileSync(join(r.dir, "ui.mode"), "ok");
     writeFileSync(join(run, "reload.req"), "settings\nlaunch ../x\n");

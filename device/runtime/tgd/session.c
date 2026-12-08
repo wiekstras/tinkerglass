@@ -776,10 +776,15 @@ int cmd_session(int boot, int detach) {
         if (*launch_after && ui_running(child, expected)) {
             runf(p, sizeof p, TG_FILE_LAUNCH_REQ);
             char line[sizeof launch_after + 1];
-            snprintf(line, sizeof line, "%s\n", launch_after);
-            if (tgc_write_str(p, line) < 0) tgc_log('E', "tgd", "%s: cannot hand %s to the menu: %s", mode, launch_after, strerror(errno));
-            else tgc_log('I', "tgd", "%s: launching %s after the reload", mode, launch_after);
-            launch_after[0] = 0;
+            int len = snprintf(line, sizeof line, "%s\n", launch_after);
+            /* never over a request the menu has not taken yet (a host's, the console's): next turn */
+            if (tgc_write_new(p, line, (size_t)len, 0644) == 0) {
+                tgc_log('I', "tgd", "%s: launching %s after the reload", mode, launch_after);
+                launch_after[0] = 0;
+            } else if (errno != EEXIST) {
+                tgc_log('E', "tgd", "%s: cannot hand %s to the menu: %s", mode, launch_after, strerror(errno));
+                launch_after[0] = 0;
+            }
         }
         int status;
         pid_t r = waitpid(child, &status, WNOHANG);

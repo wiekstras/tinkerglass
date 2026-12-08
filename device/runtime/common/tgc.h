@@ -28,6 +28,9 @@ int tgc_is_dir(const char *path);
 long tgc_read(const char *path, char *buf, size_t n);   /* NUL-terminated; -1 on error */
 int tgc_write_atomic(const char *path, const void *data, size_t len, mode_t mode);
 int tgc_write_str(const char *path, const char *s);     /* atomic, 0644 */
+/* Whole or not at all like tgc_write_atomic, but never replaces: -1 with EEXIST while path
+ * exists (a request its reader has not taken yet) */
+int tgc_write_new(const char *path, const void *data, size_t len, mode_t mode);
 long tgc_read_long(const char *path, long dflt);
 int tgc_write_long(const char *path, long v);
 int tgc_mkdirs(const char *path, mode_t mode);
