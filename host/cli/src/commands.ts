@@ -12,6 +12,7 @@ import { launchApp } from "../../core/src/apps.ts";
 import { BOOT_MODES, enterUsbMode, install, maybeEnterUsbMode, reloadSession, getConfig, setBootMode, setConfig, startSession, uninstall, type BootMode } from "../../core/src/install.ts";
 import { isKey, KEYS, pressKeys, type KeyName } from "../../core/src/input.ts";
 import { detectLegacy } from "../../core/src/legacy.ts";
+import { hiddenSettings, type Manifest } from "../../core/src/manifest.ts";
 import { defaultSelection } from "../../core/src/plan.ts";
 import { encodePng } from "../../core/src/png.ts";
 import { collectReport } from "../../core/src/report.ts";
@@ -19,15 +20,30 @@ import { screenshot } from "../../core/src/screen.ts";
 import { requirePermissive, stayedEnforcing } from "../../core/src/selinux.ts";
 import { sessionView } from "../../core/src/session.ts";
 import { adbAvailable, adbDevices, connectDevice, type AdbDevice } from "./adb.ts";
-import { build, findNdk, ndkMissing } from "./build.ts";
+import { build, discoverMods, findNdk, ndkMissing } from "./build.ts";
 import { DEV, ROOT, register, type Args, type Out } from "./registry.ts";
 import { containerRuntime, nativeComplete, noRuntimeReason } from "./devtest.ts";
 import { ciBundle } from "./web.ts";
 import { screencast } from "./screencast.ts";
+import { installedNetwork, NETWORK_USAGE, networkChanges, networkJson, networkText } from "./network.ts";
+import { toConfig } from "../../../mods/network/web/settings.ts";
 import { explainUnopenable, windowsDrivers } from "./winusb.ts";
 import { enablePlan } from "../../core/src/duml.ts";
 
-const serial = (a: Args) => (typeof a.flags.get("serial") === "string" ? String(a.flags.get("serial")) : undefined);
+/** `--serial S` (with a space) parses as a bare flag and a positional: refused, or the command would act on
+ *  whichever goggles are connected */
+const serial = (a: Args) => {
+  const s = a.flags.get("serial");
+  if (s === undefined) return undefined;
+  if (typeof s !== "string" || !s) throw new Error("--serial needs a value: --serial=SERIAL");
+  return s;
+};
+/** A bare switch such as --show-secrets; `--show-secrets=false` is refused, not taken as yes */
+const shows = (a: Args, k: string) => {
+  const v = a.flags.get(k);
+  if (typeof v === "string") throw new Error(`--${k} takes no value`);
+  return v === true;
+};
 const flagStr = (a: Args, k: string) => (typeof a.flags.get(k) === "string" ? String(a.flags.get(k)) : undefined);
 /** Progress lines, each with the seconds since the command started (where the time goes). */
 const T0 = Date.now();
@@ -361,25 +377,48 @@ register("start", {
   },
 });
 
+/** Show a mod's settings, or change some through the goggles' one writer (`tgd config set`:
+ *  checked against the installed schema); a change that is not live reloads the session. */
+async function config(a: Args, out: Out, mod: string, values: Record<string, string>) {
+  const dev = await connectDevice(serial(a));
+  if (!Object.keys(values).length) return { config: await getConfig(dev, mod), reload: false };
+  const r = await setConfig(dev, mod, values);
+  if (r.reload) {
+    const s = await reloadSession(dev, { log: progress(a, out) });
+    if (!s.ok) throw new Error("the mods did not come back after the reload (./tg logs)");
+  }
+  return r;
+}
+
+/** This checkout's manifest of a mod; undefined (everything hidden) when the checkout cannot say. */
+function localManifest(mod: string): Manifest | undefined {
+  try { return discoverMods(ROOT).find((m) => m.manifest.id === mod)?.manifest; }
+  catch { return undefined; }   // a broken mod.json elsewhere must not fail a change already made
+}
+
 register("config", {
-  summary: "show or change a mod's settings (checked by the goggles against the installed version; a change that is not live reloads the UI with the mods)",
-  usage: "tg config <mod> [key=value ...]",
+  summary: "show or change a mod's settings (checked by the goggles against the installed version; a change that is not live reloads the UI with the mods); passwords, and settings this checkout's mod.json does not declare, show only with --show-secrets",
+  usage: "tg config <mod> [key=value ...] [--show-secrets]",
   run: async (a, out) => {
     const [mod, ...sets] = a.pos;
     if (!mod) throw new Error("usage: tg config <mod> [key=value ...]");
-    const dev = await connectDevice(serial(a));
     const values: Record<string, string> = {};
     for (const s of sets) {
       const i = s.indexOf("=");
       if (i < 1) throw new Error(`expected key=value, got ${s}`);
       values[s.slice(0, i)] = s.slice(i + 1);
     }
-    const r = sets.length ? await setConfig(dev, mod, values) : { config: await getConfig(dev, mod), reload: false };
-    if (r.reload) {
-      const s = await reloadSession(dev, { log: progress(a, out) });
-      if (!s.ok) throw new Error("the mods did not come back after the reload (./tg logs)");
-    }
-    out(Object.entries(r.config).map(([k, v]) => `${k}=${v}`).join("\n"), { ok: true, config: r.config, reload: r.reload });
+    const showAll = shows(a, "show-secrets");
+    const r = await config(a, out, mod, values);
+    const manifest = localManifest(mod);
+    const hidden = showAll ? [] : hiddenSettings(manifest, r.config);
+    const shown = Object.fromEntries(Object.entries(r.config).filter(([k]) => !hidden.includes(k)));
+    const text = Object.entries(r.config).map(([k, v]) => {
+      if (!hidden.includes(k)) return `${k}=${v}`;
+      const unknown = !(manifest?.config && Object.hasOwn(manifest.config, k));
+      return `${k}=(hidden: ${unknown ? "not in this checkout's mod.json; " : ""}--show-secrets shows it)`;
+    });
+    out(text.join("\n"), { ok: true, config: shown, hidden, reload: r.reload });
     return 0;
   },
 });
@@ -502,6 +541,18 @@ register("doctor", {
   },
 });
 
+register("network", {
+  summary: "show or change the network mod's settings (off; ap: the goggles' own Wi-Fi hotspot; join: they join your Wi-Fi network), checked as the goggles' network program checks them, saved like tg config; the password shows only with --show-psk. More → Network on the goggles turns it on and off",
+  usage: NETWORK_USAGE,
+  run: async (a, out) => {
+    const show = shows(a, "show-psk");
+    const r = await config(a, out, "network", toConfig(networkChanges(a.flags, a.pos)));
+    const n = installedNetwork(r.config);
+    out(networkText(n, show), { ok: true, network: networkJson(n, show), reload: r.reload });
+    return 0;
+  },
+});
+
 register("screencast", {
   summary: "watch the goggles' H.264 liveview (drone video + OSD) or the drone's own picture (raw NV12) here (Screen Cast mod, USB video interface)",
   usage: "tg screencast [--source=liveview|drone] [--scale=1|2|4] [--fps=1..30] [--out=FILE | --stdout | --tcp[=PORT]] [--serial=S]",
@@ -546,8 +597,9 @@ async function stdoutErrors(a: Args, run: () => Promise<number>): Promise<number
 
 register("adb", {
   summary: "enable root ADB over USB (DUML); --scan: also try unknown cmd_ids (risky)",
-  usage: "tg adb [--scan] [--yes]",
+  usage: "tg adb [--serial=S] [--scan] [--yes]",
   run: async (a, out) => {
+    const ser = serial(a) ?? process.env.ANDROID_SERIAL;
     let usbMod: UsbModule;
     try {
       usbMod = (await import("usb")) as unknown as UsbModule;
@@ -557,10 +609,11 @@ register("adb", {
     const { enableAdb } = await import("../../core/src/usb.ts");
     const usb = new usbMod.WebUSB({ allowAllDevices: true });
     const devs = await usb.getDevices();
-    // DJI's VID is shared: the goggles and an air unit can be on the bus at the same
-    // time, and the air unit usually enumerates first. Prefer the goggles by name.
     const dji = devs.filter((x) => x.vendorId === device.usb.vid);
-    const d = dji.find((x) => /goggle/i.test(x.productName ?? "")) ?? dji[0];
+    const matches = ser ? dji.filter((x) => x.serialNumber === ser) : dji;
+    if (ser && !matches.length) throw new Error("no DJI USB device matches the requested serial; no device was switched");
+    if (ser && matches.length > 1) throw new Error("several DJI USB devices match the requested serial; no device was switched");
+    const d = matches.find((x) => /goggle/i.test(x.productName ?? "")) ?? matches[0];
     if (!d) throw new Error(unopenedReason(usbMod));
     const r = await enableAdb(usb, {
       log: progress(a, out),
@@ -575,7 +628,7 @@ register("adb", {
     // wait until the goggles are back in ADB mode
     let up = false, last: Error | null = null;
     for (let i = 0; i < 20 && !up; i++) {
-      try { await connectDevice(serial(a)); up = true; } catch (e) { last = e as Error; await sleep(1000); }
+      try { await connectDevice(ser); up = true; } catch (e) { last = e as Error; await sleep(1000); }
     }
     if (!up) throw new Error(`ADB did not come up${last ? `: ${last.message}` : " (adb devices)"}`);
     out(r.alreadyEnabled ? "ADB already enabled" : `ADB enabled; firmware ${r.firmware.version}`, { ok: true, ...r });

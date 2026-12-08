@@ -59,6 +59,10 @@ A mod needs code inside the stock UI or a program (or both). Modules whose id st
 
 - `int` settings are sliders on the goggles and in the app (`min`, `max`, `step`, optional
   `unit` such as `"%"`).
+- `string` settings are text fields in the app (the goggles' settings app leaves them out); with
+  `"secret": true` (a password) the app's field is a password field and `tg config` hides the
+  value unless `--show-secrets`. That only masks it: the config file holds it in plain text,
+  mode 0644, readable by any process on the goggles (and over ADB).
 - `config` keys land in `/data/vendor/tinkerglass/config/<id>.conf` as `key=value` (`bool` →
   `1`/`0`), only those someone set. Read them with `host->cfg_get()`: it returns the stored value
   checked against your `config` (an unknown choice or a bad number gives the default, numbers stay

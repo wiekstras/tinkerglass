@@ -43,11 +43,13 @@ export type TgdResult = { ok: true; [k: string]: unknown } | { ok: false; error:
 export async function tgd(dev: Device, args: string, bin = TGD): Promise<TgdResult> {
   const r = await dev.sh(`${bin} ${args} 2>&1`);
   const line = r.out.trim().split("\n").filter((l) => l.startsWith("{")).pop();
-  if (!line) return { ok: false, error: `tgd ${args.split(" ")[0]}: no answer (${r.out.trim().slice(-200) || `exit ${r.code}`})` };
+  // a config reply carries passwords: never repeated in an error, whole or cut short
+  const raw = args.startsWith("config") ? "" : r.out.trim().slice(-200);
+  if (!line) return { ok: false, error: `tgd ${args.split(" ")[0]}: no answer (${raw || `exit ${r.code}`})` };
   try {
     return JSON.parse(line) as TgdResult;
   } catch {
-    return { ok: false, error: `tgd ${args.split(" ")[0]}: bad answer ${line.slice(0, 200)}` };
+    return { ok: false, error: `tgd ${args.split(" ")[0]}: bad answer (${line.length} bytes, not JSON)` };
   }
 }
 

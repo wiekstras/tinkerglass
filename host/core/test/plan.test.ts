@@ -8,7 +8,7 @@ import { linuxC } from "../../testing.ts";
 import { fileURLToPath } from "node:url";
 import { buildHostTgd } from "../../../device/runtime/tgd/test/hostbuild.ts";
 import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } from "../src/bundle.ts";
-import { validateManifest, configText, needsReload, parseConfig, type Manifest } from "../src/manifest.ts";
+import { validateManifest, configText, hiddenSettings, needsReload, parseConfig, type Manifest } from "../src/manifest.ts";
 import { compareVersions, defaultSelection, makePlan, menuText, resolveSelection, updateFor } from "../src/plan.ts";
 
 const { after, before, test } = linuxC;
@@ -139,6 +139,23 @@ test("live settings: validated, and only a change of a non-live key needs a relo
   const bad = structuredClone(m) as unknown as { config: Record<string, { live: unknown }> };
   bad.config.tone.live = "yes";
   assert.throws(() => validateManifest(bad), /live must be true or false/);
+});
+
+test("secret settings: only on a string, true or false", () => {
+  const base = { schema: 2, id: "xy", name: "x", version: "1", summary: "s", build: { preload: { src: ["a.c"] } } };
+  const m = validateManifest({ ...base, config: { pw: { type: "string", label: "Password", default: "", secret: true } } });
+  assert.equal(m.config!.pw.secret, true);
+  assert.throws(() => validateManifest({ ...base, config: { pw: { type: "string", label: "P", default: "", secret: "yes" } } }), /secret must be true or false, on a string/);
+  assert.throws(() => validateManifest({ ...base, config: { on: { type: "bool", label: "On", default: true, secret: true } } }), /secret must be true or false, on a string/);
+});
+
+test("tg config hides secrets, and fails closed on what the local manifest cannot vouch for", () => {
+  const base = { schema: 2, id: "xy", name: "x", version: "1", summary: "s", build: { preload: { src: ["a.c"] } } };
+  const m = validateManifest({ ...base, config: { pw: { type: "string", label: "P", default: "", secret: true }, name: { type: "string", label: "N", default: "" } } });
+  const installed = { pw: "hunter2", name: "goggles", token: "added-by-a-newer-version", constructor: "x" };
+  assert.deepEqual(hiddenSettings(m, installed), ["pw", "token", "constructor"]);
+  assert.deepEqual(hiddenSettings(undefined, installed), Object.keys(installed));
+  assert.deepEqual(hiddenSettings({ ...m, config: undefined }, { name: "goggles" }), ["name"]);
 });
 
 test("update: offered for a new tinkerglass version, a changed mod or core, a mod the bundle dropped", async () => {

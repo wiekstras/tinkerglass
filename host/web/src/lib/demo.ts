@@ -55,7 +55,8 @@ export async function demo(name: string) {
   };
   app.lines = ["connected (USB demo)", "tinkerglass 0.1.0 found"];
   const now = Date.now();
-  switch (name.replace(/-untested$/, "")) {
+  const base = name.replace(/-untested$/, "");
+  switch (base) {
     case "connecting": app.screen = "connecting"; app.stage = "waiting"; app.busy = "Connecting"; break;
     case "needclick": app.needClick = true; break;
     case "install": connect(); app.status = null; app.screen = "install"; break;
@@ -128,5 +129,22 @@ export async function demo(name: string) {
       break;
     }
     case "more": connect(); app.status = status(); app.screen = "overview"; app.setDevMode(true); break;
+    case "network":
+    case "network-join": {
+      // the Network panel: the hotspot with the public password, or a joined network
+      connect();
+      const s = status();
+      const m = app.bundle?.meta.mods.find((x) => x.manifest.id === "network");
+      if (m) s.mods = [...(s.mods ?? []), { id: "network", version: m.manifest.version, kind: "mod" as const }];
+      app.status = s; app.screen = "overview";
+      let config: Record<string, string> = base === "network-join" ? { mode: "join", ssid: "home", psk: "correct horse" } : { mode: "ap" };
+      const g = app.g!;
+      g.getConfig = async () => ({ ...config });
+      g.setConfig = async (_mod, values) => {
+        config = { ...config, ...values };
+        return { config: { ...config }, reload: false };
+      };
+      break;
+    }
   }
 }

@@ -26,7 +26,7 @@ import { connection } from "./connection.svelte.ts";
 import { timeline, type Timeline } from "./progress.ts";
 import { BUNDLE_PATH, BUNDLE_SHA256, PREVIEW_PR, SOURCE } from "./site.ts";
 import { BUSY_LOCK } from "./update.svelte.ts";
-import { WebAdbDevice, grantedAdbDevice } from "./webadb.ts";
+import { WebAdbDevice, grantedAdbDevice, sameUsbDevice } from "./webadb.ts";
 
 export type Screen = "start" | "connecting" | "install" | "working" | "overview";
 /** where a connect is: enabling ADB over DUML, waiting for the goggles to come back, reading */
@@ -136,7 +136,7 @@ class App {
     this.devMode = on;
     store("tg.dev", on);
     if (!this.usb || !this.link && !this.dev) return;
-    if (on && !this.dev) void WebAdbDevice.connect(false).then((d) => { this.dev = d; }, (e) => { this.error = String(e?.message ?? e); });
+    if (on && !this.dev) void WebAdbDevice.connect(false, this.usb).then((d) => { this.dev = d; }, (e) => { this.error = String(e?.message ?? e); });
     else if (!on && this.dev && this.link) void this.releaseAdb();
   }
 
@@ -221,6 +221,7 @@ class App {
    *  (the mods are not running). */
   private async openLink(d: USBDevice) {
     const link = await connectControl(d, 0, Role.WEB_APP, `tinkerglass web app ${SOURCE}`);
+    this.discardOtherAdb(d);
     this.usb = d;
     this.link = link;
     this.g = new LinkGoggles(link);
@@ -242,9 +243,18 @@ class App {
   private linkGone() {
     void this.link?.close().catch(() => {});
     this.link = null;
+    this.discardOtherAdb(this.usb);
     this.g = this.dev ? new AdbGoggles(this.dev) : null;
     if (this.status && !this.dev) this.status = { ...this.status, session: { running: false, info: null, health: null } };
     void this.findLink();
+  }
+
+  private discardOtherAdb(usb: USBDevice | null) {
+    const dev = this.dev;
+    if (dev && (!usb || !sameUsbDevice(dev.usb, usb))) {
+      this.dev = null;
+      void dev.close();
+    }
   }
 
   private finding = false;
@@ -279,8 +289,9 @@ class App {
     const own = !this.dev;
     if (own) {
       this.log("connecting ADB for this step…");
-      this.dev = await WebAdbDevice.connect(false);
-      if (!this.link) this.g = new AdbGoggles(this.dev);
+      const d = await WebAdbDevice.connect(false, this.usb ?? undefined);
+      if (!this.link) this.adopt(d);
+      else this.dev = d;
     }
     try {
       return await fn(this.dev!);
@@ -409,11 +420,25 @@ class App {
 
   refresh = async () => {
     if (this.link && this.g) { this.status = await this.g.status(); return; }
-    if (!this.dev) return;
-    try { this.status = await new AdbGoggles(this.dev).status(); } catch (e) {
-      try { await this.dev.reconnect(); this.noteSelinux(this.dev); this.status = await new AdbGoggles(this.dev).status(); } catch { throw e; }
+    const dev = this.dev;
+    if (!dev) return;
+    try { this.status = await new AdbGoggles(dev).status(); } catch (e) {
+      try { if (await this.reopenAdb(dev)) this.status = await new AdbGoggles(dev).status(); } catch { throw e; }
     }
   };
+
+  private async reopenAdb(dev: WebAdbDevice) {
+    if (this.dev !== dev) return false;
+    await dev.reconnect();
+    if (this.dev !== dev) {
+      await dev.close();
+      return false;
+    }
+    if (this.link) return false;
+    this.usb = dev.usb;
+    this.noteSelinux(dev);
+    return true;
+  }
 
   // ---- noticing a lost connection -----------------------------------------------------------
 
@@ -459,7 +484,11 @@ class App {
     // an ADB transport often just needs a new connection (adbd restarted, the goggles
     // re-enumerated): try that before calling it lost
     if (this.dev) {
-      try { await this.dev.reconnect(); this.noteSelinux(this.dev); await ask(); this.healthFails = 0; return; } catch { /* lost */ }
+      const dev = this.dev;
+      try {
+        if (await this.reopenAdb(dev)) { await ask(); this.healthFails = 0; }
+        return;
+      } catch { if (this.dev !== dev || this.link) return; }
     }
     this.markLost();
   }
@@ -490,7 +519,6 @@ class App {
     try {
       const d = await this.tinkerglassDevice();
       if (d) {
-        this.usb = d;
         try {
           await this.openLink(d);
           connection.connected = true;
@@ -659,11 +687,12 @@ class App {
    *  browser's access carries over), the old one closed first. */
   private usbReconnect() {
     let cur: WebAdbDevice | null = this.dev;
+    const expected = cur?.usb ?? this.usb ?? undefined;
     return async () => {
       await cur?.close().catch(() => {});
       cur = null;
       const c = await Promise.race([
-        WebAdbDevice.connect(false),
+        WebAdbDevice.connect(false, expected),
         sleep(10_000).then((): never => { throw new Error("no answer within 10 s"); }),
       ]);
       cur = c;

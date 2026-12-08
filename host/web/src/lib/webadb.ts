@@ -17,9 +17,17 @@ function manager() {
   return m;
 }
 
-/** An already granted goggle in ADB mode (no click needed), or undefined. */
-export async function grantedAdbDevice(): Promise<AdbDaemonWebUsbDevice | undefined> {
-  return (await manager().getDevices({ filters }))[0];
+export function sameUsbDevice(a: USBDevice, b: USBDevice): boolean {
+  return a === b || (!!a.serialNumber && a.vendorId === b.vendorId && a.serialNumber === b.serialNumber);
+}
+
+export async function grantedAdbDevice(expected?: USBDevice): Promise<AdbDaemonWebUsbDevice | undefined> {
+  const devices = await manager().getDevices({ filters });
+  if (!expected) return devices[0];
+  const same = devices.find((d) => d.raw === expected);
+  if (same) return same;
+  const matches = devices.filter((d) => sameUsbDevice(d.raw, expected));
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 async function open(d: AdbDaemonWebUsbDevice): Promise<Adb> {
@@ -57,10 +65,10 @@ export class WebAdbDevice implements Device {
   }
 
   /** Connect to a granted device, or ask the user to pick one (needs a click). */
-  static async connect(pick: boolean): Promise<WebAdbDevice> {
-    let d = await grantedAdbDevice();
-    if (!d && pick) d = await manager().requestDevice({ filters });
-    if (!d) throw new Error("no goggles in ADB mode");
+  static async connect(pick: boolean, expected?: USBDevice): Promise<WebAdbDevice> {
+    let d = await grantedAdbDevice(expected);
+    if (!d && pick && !expected) d = await manager().requestDevice({ filters });
+    if (!d) throw new Error(expected ? "the connected goggles are not in ADB mode" : "no goggles in ADB mode");
     const dev = new WebAdbDevice(await open(d), d.serial, d.raw);
     try { await connected(dev); } catch (e) { await dev.close(); throw e; }
     return dev;
@@ -118,7 +126,7 @@ export class WebAdbDevice implements Device {
     try { await this.adb.close(); } catch { /* already gone */ }
     let last: unknown = new Error("the goggles did not come back over USB");
     for (let i = 0; i < 10; i++) {
-      const d = await grantedAdbDevice();
+      const d = await grantedAdbDevice(this.usb);
       if (d) {
         try {
           this.adb = await open(d);

@@ -141,7 +141,7 @@
                 onchange={(e) => edit(key, Number(e.currentTarget.value))} /></label>
           {:else}
             <label class="small">{f.label}
-              <input id="{id}-{key}" type="text" value={String(values[key] ?? f.default)} oninput={(e) => edit(key, e.currentTarget.value, false)}
+              <input id="{id}-{key}" type={f.secret ? "password" : "text"} value={String(values[key] ?? f.default)} oninput={(e) => edit(key, e.currentTarget.value, false)}
                 onchange={(e) => edit(key, e.currentTarget.value)} /></label>
           {/if}
           {#if f.help}<span class="small muted">{f.help}</span>{/if}
