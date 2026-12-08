@@ -228,12 +228,12 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
   opts.step?.("finish");
   if (isHealthy(after)) {
     if (previous && !ram) {
-      await retrying(dev, () => tgdOk(dev, "finalize"), 4, log);
-      // a busy version keeps its name; an idle one is retired, its space returns after a restart
+      // bound to this install: a later one may have made `previous` its rollback target
+      const fin = await retrying(dev, () => tgd(dev, `finalize ${shq(plan.dir)}`), 4, log);
       const left = await status(dev).catch(() => null);
-      log(left?.other_versions.includes(previous)
-        ? `kept the previous version ${previous}: a program from it still runs, or see the log`
-        : `retired the previous version ${previous}`);
+      if (!fin.ok) log(`previous version not retired: ${fin.error}`);
+      else if (left?.other_versions.includes(previous)) log(`kept the previous version ${previous}: a program from it still runs`);
+      else log(`retired the previous version ${previous}: an install after the goggles restart deletes it`);
     }
     log(`${plan.dir} is running and healthy`);
     // the rc is in place; arming is what plants the trigger for the next boot
@@ -301,15 +301,18 @@ async function requestSwitch(dev: Device, log: (s: string) => void): Promise<boo
   return false;
 }
 
-export async function uninstall(dev: Device, purge: boolean, log: (s: string) => void): Promise<void> {
+/** `left`: versions that stay on /vendor, retired (no current, no boot start), until tgd deletes
+ *  them in a later boot. */
+export async function uninstall(dev: Device, purge: boolean, log: (s: string) => void): Promise<{ left: number }> {
   requirePermissive(dev);
   const s = await status(dev);
-  if (!s) { log("nothing installed"); return; }
+  if (!s) { log("nothing installed"); return { left: 0 }; }
   log(purge ? "removing tinkerglass, its settings and data…" : "removing tinkerglass (settings and data are kept)…");
   const r = await tgdOk(dev, `uninstall${purge ? " --purge" : ""}`);
+  const left = Number(r.left) || 0;
   log(`removed${r.ram ? " (including the RAM try)" : ""}; the stock UI is running`);
-  if (Number(r.left) > 0)
-    log(`${r.left} version(s) stay on /vendor, inert (no boot start, nothing runs them): files used since the goggles started are deleted only by an install after a restart`);
+  if (left) log(`${left} version(s) stay on /vendor without current or boot start; an install after a restart deletes them`);
+  return { left };
 }
 
 export interface ConfigResult {

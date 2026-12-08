@@ -254,8 +254,8 @@ register("uninstall", {
   usage: "tg uninstall [--purge]",
   run: async (a, out) => {
     const dev = await connectDevice(serial(a));
-    await uninstall(dev, a.flags.has("purge"), progress(a, out));
-    out("removed", { ok: true });
+    const { left } = await uninstall(dev, a.flags.has("purge"), progress(a, out));
+    out(left ? `removed; ${left} version(s) stay on /vendor without current or boot start until an install after a restart` : "removed", { ok: true, left });
     return 0;
   },
 });

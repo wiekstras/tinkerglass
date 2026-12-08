@@ -166,7 +166,7 @@ test("uninstall keeps settings; the version that ran stays inert on /vendor unti
   const lines: string[] = [];
   await uninstall(dev, false, (s) => lines.push(s));
   assert.ok(readdirSync(join(dev.root, "vendor/tinkerglass")).every((e) => e.startsWith(".retired-")));
-  assert.match(lines.join("\n"), /1 version\(s\) stay on \/vendor, inert/);
+  assert.match(lines.join("\n"), /1 version\(s\) stay on \/vendor without current or boot start/);
   assert.ok(existsSync(join(dev.root, "data/vendor/tinkerglass/config/background.conf")));
   assert.equal(await status(dev), null);
 });
