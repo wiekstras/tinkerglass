@@ -128,7 +128,7 @@ flash. core.settings and core.display only read it:
 
 | Key | |
 |---|---|
-| `pid`, `start` | the writer; the file counts only while that process lives (`start`: field 22 of its `/proc/<pid>/stat`, against a reused pid). Without `pid` it counts until the next session starts (tgd removes it then) |
+| `pid`, `start` | the writer; the file counts only while that process lives (`start`: field 22 of its `/proc/<pid>/stat`, against a reused pid). Without `pid` it counts until it is removed, also in later sessions (`run/` is on flash and nothing clears it) |
 | `tone` | `grey`, `green`, `amber`, `red` or `blue`: the dot, the card, the footer |
 | `value`, `detail` | the reading and the line under it (card; row as `value · detail`) |
 | `short` | the footer's word |
