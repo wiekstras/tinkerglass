@@ -522,6 +522,12 @@ int cmd_session(int boot, int detach) {
         tgc_log('E', "tgd", "%s: index: %s", mode, err);
         return boot ? 0 : tgd_fail("index: %s", err);
     }
+    if (boot && !x.rc[0]) {
+        idx_free(&x);
+        tgc_log('I', "tgd", "boot: current version has no boot rc, leaving stock UI");
+        if (!tgd_is_ram() && tgd_arm(0, err, sizeof err) < 0) tgc_log('W', "tgd", "boot: %s", err);
+        return 0;
+    }
     /* the same tree every time: create what is missing, fix modes and labels */
     int tr = tgd_tree_ensure(&x, err, sizeof err);
     if (tr < 0) {

@@ -216,7 +216,8 @@ install's: `current` selects the matching record on either side of the swap. An 
 instead replaces that record atomically without exchanging an unchanged symlink. If the
 receipt rename succeeded but its directory sync failed, the failure reports the new ID and
 rollback target; it is usable now but not confirmed durable. A changed fixed boot rc is staged
-first and published (or removed for a no-rc version) only after `current` is selected. The
+first and published (or removed for a no-rc version) only after `current` is selected. If a
+power loss in between leaves an old rc on a no-rc version, `tgd boot` stays stock. The
 supervisor records the directory it actually launched, including after an in-place switch.
 The host waits for that directory's health before sending `tgd settle <new> <id> arm|disarm`.
 With `/vendor` locked, `tgd` checks the directory, install ID, target (RAM or real) and a live

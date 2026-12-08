@@ -732,6 +732,19 @@ describe("commit", () => {
     assert.equal(triggerPresent(r), false);
   });
 
+  test("a stale boot rc after a swap cannot boot a version that declares none", async () => {
+    const r = makeRoot();
+    installArmed(r);
+    const idx = join(r.dir, "vendor/tinkerglass/current/index");
+    writeFileSync(idx, readFileSync(idx, "utf8").replace(/^boot_rc .*\n/m, ""));
+    const worker = session(r, "boot");
+    try {
+      await until(() => worker.exitCode !== null || !!read(r, "ui.log"));
+      assert.equal(read(r, "ui.log"), "");
+      assert.equal(triggerPresent(r), false);
+    } finally { if (worker.exitCode === null) worker.kill(); await exited(worker); }
+  });
+
   test("tgd never touches /vendor/etc/init", () => {
     const r = makeRoot();
     mkdirSync(join(r.dir, "vendor/etc/init"), { recursive: true });
