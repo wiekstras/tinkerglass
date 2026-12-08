@@ -173,7 +173,8 @@ such boots remove the trigger and pause boot start until it is re-armed.
 
 Hosts (`tg` and the app, `host/core/src/session.ts`) *show* the mods as running earlier: as soon
 as a loader report belongs to the UI `tgd` started, says every module loaded and the UI drew
-frames. The loader reports every second until that is so, then at the contract's 10/20/30 s. That is display only: finalize, arming and the rollback decision wait for
+frames. The loader reports every second until that is so (also past the schedule, for a UI that
+draws late), and at the contract's 10/20/30 s. That is display only: finalize, arming and the rollback decision wait for
 `healthy=1`, and a start that dies after the early report is rolled back like any other.
 
 ### Updates while the mods run

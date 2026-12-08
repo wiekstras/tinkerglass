@@ -6,7 +6,8 @@
  * that export tg_mod_changed about new settings and data files, leaves a
  * breadcrumb before each init and a crash record on fatal signals (so tgd can
  * name the most likely culprit), and reports health at 10/20/30 s (and every
- * second before that until the mods run, for the hosts' early "running").
+ * second until the mods run and the UI has drawn, for the hosts' "running" and
+ * tgd's hand-over of an app after a reload).
  *
  * Does nothing in any process other than dji_glasses. Interposes no symbols.
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -164,19 +165,17 @@ static int health_report(const char *path, int t, int last) {
 static void *health_thread(void *arg) {
     (void)arg;
     static const int at[] = TG_LIMIT_HEALTH_REPORTS_S;
-    int slept = 0;
     char path[TGC_PATH_MAX];
     tgc_join(path, sizeof path, TG_PATH_RUN, TG_FILE_HEALTH);
-    /* every second until the mods run: the hosts show "running" from that report on (tgd's
-     * check still reads the scheduled ones) */
-    while (slept + 1 < at[0]) {
+    /* every second until the mods run and the UI has drawn, past the schedule too: hosts show
+     * "running" from that report on and tgd hands a reload's app over only then; tgd's health
+     * check reads the scheduled ones */
+    int ok = 0, next = 0;
+    for (int t = 1; next < TG_LIMIT_HEALTH_REPORTS_S_COUNT || !ok; t++) {
         tgc_sleep_ms(1000);
-        if (health_report(path, ++slept, 0)) break;
-    }
-    for (int i = 0; i < TG_LIMIT_HEALTH_REPORTS_S_COUNT; i++) {
-        tgc_sleep_ms((at[i] - slept) * 1000);
-        slept = at[i];
-        health_report(path, at[i], i == TG_LIMIT_HEALTH_REPORTS_S_COUNT - 1);
+        int sched = next < TG_LIMIT_HEALTH_REPORTS_S_COUNT && t == at[next];
+        if (sched || !ok) ok = health_report(path, t, sched && next == TG_LIMIT_HEALTH_REPORTS_S_COUNT - 1) || ok;
+        next += sched;
     }
     return NULL;
 }
