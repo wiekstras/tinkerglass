@@ -234,14 +234,19 @@ static int remove_idle(const char *root, const char *name) {
     snprintf(p, sizeof p, "%s/%s", root, name);
     if (signal(SIGIO, SIG_IGN) == SIG_ERR) goto keep;  /* lease break just before close */
     if (nftw(p, busy_file, 16, FTW_PHYS) != 0) goto keep;
-    if (name[0] != 'v') return tgc_rm_rf(p);
+    if (name[0] != 'v') goto remove;
     snprintf(tmp, sizeof tmp, "%s/.tmp-%s", root, name);
-    if (rename(p, tmp) < 0) return -1;
-    if (nftw(tmp, busy_file, 16, FTW_PHYS) == 0) return tgc_rm_rf(tmp);
-    if (rename(tmp, p) < 0) return -1;
+    if (rename(p, tmp) < 0) goto fail;
+    if (nftw(tmp, busy_file, 16, FTW_PHYS) == 0) { snprintf(p, sizeof p, "%s", tmp); goto remove; }
+    if (rename(tmp, p) < 0) { tgc_log('E', "tgd", "cannot rename %s back to %s: %s", tmp, name, strerror(errno)); return -1; }
 keep:
     tgc_log('I', "tgd", "kept %s: cannot prove all its files are idle", name);
     return 1;
+remove:
+    if (tgc_rm_rf(p) == 0) return 0;
+fail:
+    tgc_log('E', "tgd", "cannot remove %s: %s", name, strerror(errno));
+    return -1;
 }
 
 static long long vendor_free(void) {
@@ -297,6 +302,9 @@ int cmd_commit(const char *stage_arg, int ram) {
         }
     } else {
         long long need = total + 4 * 1024 * 1024;
+        if (vendor_free() < need && plat_is_tmpfs(root)) {
+            if (leave_ram(err, sizeof err) < 0) { idx_free(&x); return tgd_fail("%s", err); }
+        }
         if (vendor_free() < need) {
             /* versions kept while busy may be idle by now; only `current` is a rollback target yet */
             char cur[96];
