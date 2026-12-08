@@ -208,13 +208,18 @@ for (const arm of [true, false]) test(`healthy install reports failed ${arm ? "a
     firmware: fw, target: "vendor", log: quiet,
     step: s => { if (s === "finish") {
       if (arm) writeFileSync(join(state, "disabled"), "on");
-      else mkdirSync(join(state, "armed"));
+      else {
+        assert.equal(spawnSync(TGD, ["arm"], { env: fakeEnv(dev.root) }).status, 0);
+        rmSync(join(state, "armed"));
+        mkdirSync(join(state, "armed"));
+      }
     } },
   });
   assert.equal(res.ok, false);
   assert.match(String(res.error), arm ? /healthy.*kill switch/ : /healthy.*armed/);
   assert.equal(res.rolledBack, false);
   assert.equal(res.status?.session.running, true);
+  if (!arm) assert.equal(res.status?.boot_trigger, false, "still remove the next boot's trigger");
 });
 
 test("a successful settle reply must confirm the requested boot setting", async () => {

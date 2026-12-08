@@ -346,8 +346,13 @@ int tgd_arm(int on, char *err, size_t n) {
     char p[TGC_PATH_MAX];
     PJ(p, TG_PATH_STATE, TG_FILE_ARMED);
     if (!on) {
-        if (unlink(p) < 0 && errno != ENOENT) { snprintf(err, n, "cannot remove armed marker: %s", strerror(errno)); return -1; }
-        if (boot_trigger_remove() < 0) { snprintf(err, n, "boot start disarmed, but /cache could not be cleaned"); return -1; }
+        int marker_error = unlink(p) < 0 && errno != ENOENT ? errno : 0;
+        int cache_error = boot_trigger_remove() < 0;
+        if (marker_error) {
+            snprintf(err, n, "cannot remove armed marker: %s%s", strerror(marker_error), cache_error ? "; /cache could not be cleaned" : "");
+            return -1;
+        }
+        if (cache_error) { snprintf(err, n, "boot start disarmed, but /cache could not be cleaned"); return -1; }
         tgc_log('I', "tgd", "boot start disarmed");
         return 0;
     }
@@ -366,7 +371,10 @@ int tgd_arm(int on, char *err, size_t n) {
     }
     int planted = boot_trigger_plant();
     if (planted < 0) {
-        unlink(p);
+        if (unlink(p) < 0 && errno != ENOENT) {
+            snprintf(err, n, "boot trigger not planted and cannot remove armed marker: %s", strerror(errno));
+            return -1;
+        }
         if (planted == BOOT_TRIGGER_FOREIGN)
             snprintf(err, n, "DJI has a saved command pending in %s for the next boot; not armed "
                              "(power-cycle once, then arm again)", TG_PATH_CACHE_DIR);
