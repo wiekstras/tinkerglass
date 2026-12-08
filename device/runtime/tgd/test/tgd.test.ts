@@ -856,13 +856,14 @@ describe("start", () => {
     await until(() => read(r, "ui.log").includes("start"));
     assert.deepEqual(stale.filter((f) => existsSync(join(run, f))), [], "dropped at the start, all of them");
     const requests = () => readdirSync(join(run, "menu")).filter((f) => f.startsWith("launch-")).sort();
-    writeFileSync(join(r.dir, "ui.mode"), "slow");
+    writeFileSync(join(r.dir, "ui.mode"), "held");
     writeFileSync(join(run, "launch.after-settings-2-1"), "pcdisplay.0\nstream.0\n../x\n");
     writeFileSync(join(run, "menu/launch-host-1-1"), "host.0\n");   // another writer's, not taken yet
     writeFileSync(join(run, "reload.req"), "settings\n");
     await until(() => read(r, "ui.log").split("\n").filter((l) => l.startsWith("start")).length === 2);
     assert.ok(!existsSync(join(run, "launch.after-settings-2-1")), "taken with the reload");
     assert.deepEqual(requests(), ["launch-host-1-1"], "nothing while the new UI has drawn nothing");
+    writeFileSync(join(r.dir, "ui.draw"), "");
     await until(() => requests().length === 3);
     assert.deepEqual(requests().map((f) => readFileSync(join(run, "menu", f), "utf8")).sort(),
       ["host.0\n", "pcdisplay.0\n", "stream.0\n"], "each its own request; the other writer's untouched");
@@ -878,12 +879,12 @@ describe("start", () => {
     assert.equal(tgd(r, "start", "--detach").ok, true);
     await until(() => read(r, "ui.log").includes("start"));
     assert.equal(tgd(r, "commit", stage(r, { version: "0.2.0" })).ok, true);
+    // what a console the switch stops publishes on its way out, before tgd's cleanup
+    writeFileSync(join(r.dir, "ui.onstop"), `printf 'pcdisplay.0\\n' > "$RUN/launch.after-settings-3-1"; echo settings > "$RUN/reload.req"\n`);
     writeFileSync(join(run, "switch.req"), "");
-    // what a console the switch stops publishes on its way out
-    writeFileSync(join(run, "launch.after-settings-3-1"), "pcdisplay.0\n");
-    writeFileSync(join(run, "reload.req"), "settings\n");
     await until(() => read(r, "data/vendor/tinkerglass/log/tinkerglass.log").includes("switching to"));
     await until(() => read(r, "ui.log").split("\n").filter((l) => l.startsWith("start")).length === 2);
+    assert.ok(!existsSync(join(r.dir, "ui.onstop")), "the old UI published on its way out");
     assert.deepEqual([existsSync(join(run, "launch.after-settings-3-1")), existsSync(join(run, "reload.req"))], [false, false]);
     await sleep(1500);
     assert.equal(read(r, "ui.log").split("\n").filter((l) => l.startsWith("start")).length, 2, "no reload after the switch");
