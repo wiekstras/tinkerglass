@@ -147,3 +147,9 @@ test("unchanged status files reuse the parsed snapshot", () => {
   writeFileSync(path, "value=Idle\n");
   assert.deepEqual(run([`load ${path}`, `load ${path}`]), ["load=1:Idle", "load=0:Idle"]);
 });
+
+test("a FIFO where the status file goes is not read: no reader blocks on it", () => {
+  const path = join(TMP, "fifo");
+  execFileSync("mkfifo", [path]);
+  assert.deepEqual(run([`load ${path}`]), ["load=-1:"]);
+});

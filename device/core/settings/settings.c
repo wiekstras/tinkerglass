@@ -103,15 +103,9 @@ static const char *strf(const char *fmt, ...) {
     return b;
 }
 
-static int run_read(const char *rel, char *out, size_t n) {
-    char p[TGC_PATH_MAX];
-    tgc_join(p, sizeof p, TG_PATH_RUN, rel);
-    return tgc_read(p, out, n) >= 0;
-}
-
 /* Include the preceding delimiter, so a tail starting on a line boundary keeps that line. */
 static int read_tail(source_t *s) {
-    int fd = open(s->path, O_RDONLY | O_CLOEXEC);
+    int fd = tg_status_open(s->path);
     if (fd < 0) return -1;
     struct stat st;
     if (fstat(fd, &st) < 0) { close(fd); return -1; }
@@ -135,8 +129,9 @@ static int read_tail(source_t *s) {
 }
 
 static int toggle_on(const app_t *a) {
-    char b[1024];
-    if (!run_read(a->state, b, sizeof b)) return 0;
+    char p[TGC_PATH_MAX], b[1024];
+    tgc_join(p, sizeof p, TG_PATH_RUN, a->state);
+    if (tg_status_read(p, b, sizeof b) < 0) return 0;
     tg_status s;
     tg_status_parse(b, &s);
     if (!s.pid) s.pid = strtol(b, NULL, 10);

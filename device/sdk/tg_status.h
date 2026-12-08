@@ -143,8 +143,17 @@ static inline int tg_status_alive(const tg_status *s, const char *stat) {
     return p && strtoull(p, NULL, 10) == s->start;
 }
 
+/* A mod names these files: a FIFO or a device there must not block the reader (O_NONBLOCK, and
+ * only regular files are read). Also for the console's log tails and toggle state files. */
+static inline int tg_status_open(const char *path) {
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    struct stat st;
+    if (fd >= 0 && (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode))) { close(fd); errno = EINVAL; fd = -1; }
+    return fd;
+}
+
 static inline int tg_status_read(const char *path, char *buf, size_t cap) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    int fd = tg_status_open(path);
     if (fd < 0) return -1;
     ssize_t n;
     do n = read(fd, buf, cap - 1); while (n < 0 && errno == EINTR);
@@ -157,7 +166,7 @@ static inline int tg_status_read(const char *path, char *buf, size_t cap) {
 /* 1: new snapshot; 0: unchanged; -1: unavailable. Check the writer even on a cache hit. */
 static inline int tg_status_load(const char *path, struct stat *last, tg_status *s) {
     struct stat st;
-    if (stat(path, &st) < 0) { last->st_ino = 0; return -1; }
+    if (stat(path, &st) < 0 || !S_ISREG(st.st_mode)) { last->st_ino = 0; return -1; }
 #ifdef __APPLE__
     struct timespec a = st.st_mtimespec, b = last->st_mtimespec;
 #else

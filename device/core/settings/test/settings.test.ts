@@ -425,6 +425,15 @@ test("a mod gets a row, a card, a footer line, devices and a Logs source only by
     "newest first, its number prefix dropped");
 });
 
+test("a FIFO where a mod's status, log or toggle state goes blocks nothing: it is not read", () => {
+  const r = withMenu(radar, ...MODS);
+  for (const f of [join(runDir(r, "radar"), "status"), join(runDir(r, "radar"), "radar.log"), join(runDir(r, "stream"), "bridge.pid")])
+    execFileSync("mkfifo", [f]);
+  const s = last(r, `${APPS},BACK,BACK`);   // the console would hang on the first open
+  assert.equal(of(s, K.TOGGLE)[0].value, "0");
+  assert.equal(of(last(r, "BACK"), K.LIVE)[0].value, "Asleep  ·  no drones seen");
+});
+
 test("Home keeps four status rows and counts the rest", () => {
   const extra = (id: string, order: number) => validateManifest({ ...radar, id, name: id, home: { order, glyph: "fault" } });
   const s = last(withMenu(radar, streamMod, pcMod, extra("aa", 40), extra("bb", 50)), "BACK");
