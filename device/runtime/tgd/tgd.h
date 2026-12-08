@@ -75,7 +75,8 @@ int cmd_session(int boot, int detach);
 /* selinux.c: 0 when the kernel is permissive now, -1 (logged) otherwise */
 int selinux_boot_permissive(void);
 int cmd_commit(const char *stage, int ram);
-int cmd_finalize(void);
+/* expect: refuse unless it is current (the installer's finalize after its health check) */
+int cmd_finalize(const char *expect);
 /* from/to NULL: back to the one other version. Else only while `from` is current, stopping the
  * session after that check. */
 int cmd_rollback(const char *from, const char *to);

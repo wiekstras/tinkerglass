@@ -69,6 +69,9 @@ static int write_all(int fd, const void *data, size_t len) {
 }
 
 int tgc_fsync_dir(const char *dir) {
+#ifdef TG_HOST
+    if (getenv("TG_TEST_FSYNC_FAIL")) { errno = EIO; return -1; }
+#endif
     int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return -1;
     int r = fsync(fd);

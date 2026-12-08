@@ -49,7 +49,7 @@ int plat_boot_id(char *out, size_t n) {
     for (; *id && *id != '\n'; id++) {
         if (*id == '-') continue;
         if (!isxdigit((unsigned char)*id) || k + 1 >= n) return -1;
-        out[k++] = *id;
+        out[k++] = (char)tolower((unsigned char)*id);
     }
     out[k] = 0;
     return k == 32 ? 0 : -1;

@@ -8,7 +8,7 @@
  *   tgd log [-n N]            the ring log
  *   tgd commit <stage> [--ram]  install the staged version (atomic swap); --ram:
  *                             into a tmpfs over /vendor/tinkerglass (until reboot)
- *   tgd finalize              retire the previous version (after a healthy start)
+ *   tgd finalize [dir]        retire the other versions (after a healthy start; only while dir is current)
  *   tgd rollback              swap back to the one other version
  *   tgd revert <from> <to>    the installer's rollback: only while <from> is current, then
  *                             stops the session and swaps to <to> (older tgd reject it)
@@ -57,14 +57,14 @@ int tgd_current_dir(char *out, int n) {
     char cur[TGC_PATH_MAX], target[TGC_PATH_MAX];
     out[0] = 0;
     P(cur, TG_PATH_CURRENT);
-    ssize_t r = readlink(cur, target, sizeof target - 1);
+    ssize_t r = readlink(cur, target, sizeof target);
     if (r < 0) return errno == ENOENT ? 0 : -1;
+    /* swap_current writes a bare version dir name; anything else is not ours to interpret */
+    if ((size_t)r == sizeof target || r >= n) { errno = ENAMETOOLONG; return -1; }
     target[r] = 0;
-    const char *base = strrchr(target, '/');
-    if (snprintf(out, (size_t)n, "%s", base ? base + 1 : target) < n) return 0;
-    out[0] = 0;
-    errno = ENAMETOOLONG;
-    return -1;
+    if (target[0] != 'v' || !tgc_valid_token(target, (size_t)n - 1)) { errno = EINVAL; return -1; }
+    memcpy(out, target, (size_t)r + 1);
+    return 0;
 }
 
 int tgd_load_current(idx_t *x, char *err, int errlen) {
@@ -455,7 +455,7 @@ static int cmd_power(const char *what) {
 
 static void usage(void) {
     fputs("usage: tgd boot|start [--detach]|stop|status|log [-n N]|commit <stage> [--ram]|\n"
-          "           finalize|rollback|revert <from> <to>|uninstall [--purge]|leave-ram|arm|disarm|safe on|off|usb [on|off]|\n"
+          "           finalize [dir]|rollback|revert <from> <to>|uninstall [--purge]|leave-ram|arm|disarm|safe on|off|usb [on|off]|\n"
           "           power reboot|off|config get|set <mod> [key=value ...]|journal <text>|version\n",
           stderr);
 }
@@ -508,9 +508,9 @@ int main(int argc, char **argv) {
         if (argc < 3) { usage(); return 2; }
         return cmd_commit(argv[2], has & 8);
     }
-    if (!strcmp(c, "finalize")) return cmd_finalize();
-    if (!strcmp(c, "revert") && argc < 4) { usage(); return 2; }
-    if (!strcmp(c, "rollback") || !strcmp(c, "revert") || !strcmp(c, "uninstall")) {
+    if (!strcmp(c, "finalize") && argc <= 3) return cmd_finalize(argc == 3 ? argv[2] : NULL);
+    /* exact operands: a caller of an older syntax must not get an unguarded rollback */
+    if ((!strcmp(c, "rollback") && argc == 2) || (!strcmp(c, "revert") && argc == 4) || !strcmp(c, "uninstall")) {
         if (leave_vendor_image(argv) < 0) return tgd_fail("cannot copy tgd out of /vendor to run %s", c);
         if (!strcmp(c, "uninstall")) return cmd_uninstall(has & 4);
         return !strcmp(c, "revert") ? cmd_rollback(argv[2], argv[3]) : cmd_rollback(NULL, NULL);
