@@ -707,8 +707,9 @@ typedef struct {
 
 /* Apps. A toggle or an action starts at once; an app closes the console and starts once the popup
  * is gone (it opens its own). With a reload pending at closing, which stops what this UI started,
- * each of them goes to the next UI instead (tgd hands them over once it runs); a toggle switched
- * off needs nothing more, the reload stops every app, while its program would switch it on again. */
+ * each of them goes to the next UI instead (tgd hands them over once it runs). Switching a toggle
+ * off is not deferred: handed on, its program would switch it on again, and the reload does not
+ * stop everything a toggle may own (a script's interpreter, a daemon outside the install). */
 static int app_key(console_t *c, app_t *a, int key) {
     if ((key != TG_UI_OK && !(key == TG_UI_RIGHT && a->kind == APP_TOGGLE)) || a->want >= 0) return 0;
     if (a->after) return a->kind == APP_APP;   /* listed for the next UI already */
@@ -716,7 +717,7 @@ static int app_key(console_t *c, app_t *a, int key) {
     size_t used = strlen(c->after);
     int queue = c->reload && !(a->kind == APP_TOGGLE && a->on);
     int ok = queue ? c->nafter < MAX_AFTER && snprintf(c->after + used, sizeof c->after - used, "%s\n", a->id) < (int)(sizeof c->after - used)
-           : c->reload || request_launch(a->id, a->kind != APP_APP, a->kind == APP_APP ? c->launch : now, sizeof now);
+           : request_launch(a->id, a->kind != APP_APP, a->kind == APP_APP ? c->launch : now, sizeof now);
     if (!ok) {
         c->after[used] = 0;
         c->note = "Not started";
@@ -724,11 +725,11 @@ static int app_key(console_t *c, app_t *a, int key) {
         return 0;
     }
     c->nafter += queue;
-    a->after = c->reload;
+    a->after = queue;
     if (a->kind == APP_TOGGLE) {
         a->want = !a->on;
-        a->until = c->reload ? INT64_MAX : tgc_mono_ms() + WANT_MS;
-    } else if (c->reload && a->kind == APP_ACTION) c->note = "Runs after applying";
+        a->until = queue ? INT64_MAX : tgc_mono_ms() + WANT_MS;
+    } else if (queue && a->kind == APP_ACTION) c->note = "Runs after applying";
     return a->kind == APP_APP;
 }
 
