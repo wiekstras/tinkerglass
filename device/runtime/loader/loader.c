@@ -5,9 +5,9 @@
  * the tg_host table (log, config, paths, service registry), tells modules
  * that export tg_mod_changed about new settings and data files, leaves a
  * breadcrumb before each init and a crash record on fatal signals (so tgd can
- * name the most likely culprit), and reports health at 10/20/30 s (and every
- * second until the mods run and the UI has drawn, for the hosts' "running" and
- * tgd's hand-over of an app after a reload).
+ * name the most likely culprit), and reports health at 10/20/30 s and once
+ * more when the mods run and the UI has drawn (the hosts' "running", tgd's
+ * hand-over of apps after a reload).
  *
  * Does nothing in any process other than dji_glasses. Interposes no symbols.
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -150,16 +150,19 @@ static void install_crash_handler(void) {
 
 /* ---- health --------------------------------------------------------------- */
 
-/* Writes the report; 1 when every module is loaded and the UI has drawn. */
-static int health_report(const char *path, int t, int last) {
+static long health_frames(void) {
     const tg_display_api *d = svc_get(TG_SERVICE_DISPLAY, TG_DISPLAY_VERSION);
-    long frames = d ? (long)d->frames() : -1;
+    return d ? (long)d->frames() : -1;
+}
+
+static int health_running(long frames) { return g_loaded == g_expected && frames > 0; }
+
+static void health_report(const char *path, int t, long frames, int last) {
     char line[200];
     snprintf(line, sizeof line, "pid=%d loaded=%d expected=%d frames=%ld t=%d\n", (int)getpid(), g_loaded,
              g_expected, frames, t);
     tgc_write_str(path, line);
     if (last) tgc_log('I', "loader", "health at %d s: loaded %d/%d, frames %ld", t, g_loaded, g_expected, frames);
-    return g_loaded == g_expected && frames > 0;
 }
 
 static void *health_thread(void *arg) {
@@ -167,14 +170,16 @@ static void *health_thread(void *arg) {
     static const int at[] = TG_LIMIT_HEALTH_REPORTS_S;
     char path[TGC_PATH_MAX];
     tgc_join(path, sizeof path, TG_PATH_RUN, TG_FILE_HEALTH);
-    /* every second until the mods run and the UI has drawn, past the schedule too: hosts show
-     * "running" from that report on and tgd hands a reload's app over only then; tgd's health
-     * check reads the scheduled ones */
+    /* The scheduled reports are tgd's health check. One more as soon as the mods run and the UI
+     * has drawn, even after the schedule: hosts show "running" from it, and tgd hands a reload's
+     * apps over only then. Looked at every second, written only then (run/ is on flash). */
     int ok = 0, next = 0;
     for (int t = 1; next < TG_LIMIT_HEALTH_REPORTS_S_COUNT || !ok; t++) {
         tgc_sleep_ms(1000);
-        int sched = next < TG_LIMIT_HEALTH_REPORTS_S_COUNT && t == at[next];
-        if (sched || !ok) ok = health_report(path, t, sched && next == TG_LIMIT_HEALTH_REPORTS_S_COUNT - 1) || ok;
+        long frames = health_frames();
+        int sched = next < TG_LIMIT_HEALTH_REPORTS_S_COUNT && t == at[next], now = health_running(frames);
+        if (sched || (now && !ok)) health_report(path, t, frames, sched && next == TG_LIMIT_HEALTH_REPORTS_S_COUNT - 1);
+        ok |= now;
         next += sched;
     }
     return NULL;

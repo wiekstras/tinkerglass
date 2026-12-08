@@ -30,14 +30,20 @@ function reports(drawnAt: number) {
   return { seen: out.map((l) => [+l.split(" ")[0], +/frames=(-?\d+)/.exec(l)![1]]), end };
 }
 
-test("a UI that draws early: every second until then, then the scheduled reports", () => {
+const SCHEDULE = device.limits.health_reports_s;
+
+test("a UI that draws early: one report when it does, then the scheduled ones; nothing written in between", () => {
   const { seen, end } = reports(3);
-  assert.deepEqual(seen, [[1, 0], [2, 0], [3, 5], ...device.limits.health_reports_s.map((s) => [s, 5])]);
-  assert.equal(end, `done ${device.limits.health_reports_s.at(-1)}`);
+  assert.deepEqual(seen, [[3, 5], ...SCHEDULE.map((s) => [s, 5])]);
+  assert.equal(end, `done ${SCHEDULE.at(-1)}`);
 });
 
-test("a UI that draws its first frame after the last scheduled report is still reported running", () => {
+test("a UI that draws its first frame after the last scheduled report is still reported running, once", () => {
   const { seen, end } = reports(42);
-  assert.deepEqual(seen.at(-1), [42, 5]);
+  assert.deepEqual(seen, [...SCHEDULE.map((s) => [s, 0]), [42, 5]]);
   assert.equal(end, "done 42");
+});
+
+test("a UI that never draws: the scheduled reports only, however long it runs", () => {
+  assert.deepEqual(reports(1000), { seen: SCHEDULE.map((s) => [s, 0]), end: "gone on" });
 });
