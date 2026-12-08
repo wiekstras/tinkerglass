@@ -5,10 +5,21 @@
  * serve is refused, a second request with other settings ends the session. Taking the interface
  * waits for a holder still naming itself, the interface goes back when the ready marker cannot be
  * written, and STAT's interval ends when the source's counters were read. */
+#define _GNU_SOURCE
 #include <assert.h>
+#include <limits.h>
+#include <signal.h>
+/* TG_TEST_STUCK_KIDS: the bridge's TERM and KILL to another process do not arrive, as for a session process stuck in the kernel */
+static int stuck_kill(pid_t pid, int sig);
+#define kill stuck_kill
 #define main bridge_main
 #include "../bridge/screencast_bridge.c"
 #undef main
+#undef kill
+static int stuck_kill(pid_t pid, int sig) {
+    if (getenv("TG_TEST_STUCK_KIDS") && pid > 1 && pid != getpid() && (sig == SIGTERM || sig == SIGKILL)) return 0;
+    return kill(pid, sig);
+}
 
 /* ---- fake sources and interface ---- */
 static int g_restarts;
@@ -120,7 +131,7 @@ static size_t next_record(char tag[5], uint8_t *body, size_t cap) {
     return n;
 }
 
-static void *run_session(void *unused) { (void)unused; session(); return NULL; }
+static void *run_session(void *unused) { (void)unused; session(NULL); return NULL; }
 
 static pthread_t start(void) {
     int sv[2];
@@ -157,8 +168,18 @@ static const char *until_done(uint32_t nonce, int *frames_after) {
     }
 }
 
-static atomic_int g_main_done, g_main_rc;
-static void *run_main(void *unused) { (void)unused; atomic_store(&g_main_rc, bridge_main(1, NULL)); atomic_store(&g_main_done, 1); return NULL; }
+/* a USB bridge stuck where SIGTERM does not end it (DJI's library): it holds bridge.lock and says it serves USB */
+static int hold_usb(void) {
+    signal(SIGTERM, SIG_IGN);
+    int fd = open(tmp_path(TG_FILE_SCREENCAST_LOCK), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    struct flock claim = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+    if (fd < 0 || fcntl(fd, F_SETLK, &claim) < 0 || ftruncate(fd, 0) < 0 || pwrite(fd, "usb\n", 4, 0) != 4) return 1;
+    close(open(tmp_path("held"), O_WRONLY | O_CREAT | O_CLOEXEC, 0644));
+    for (;;) pause();
+}
+
+static atomic_int g_usb_done, g_usb_rc;
+static void *run_usb(void *unused) { (void)unused; atomic_store(&g_usb_rc, serve_usb()); atomic_store(&g_usb_done, 1); return NULL; }
 
 /* the interface: a holder that has not named itself yet is waited for, a named one other than us is not */
 static void interface_tests(void) {
@@ -169,22 +190,33 @@ static void interface_tests(void) {
     g_busy_by = "";
     g_opens = 0;
     assert(take_interface() == sv[0] && g_opens == 4);
-    /* a signalled holder is named in the log when the interface comes free */
-    g_log = tmpfile();
-    assert(g_log);
+    /* a signalled holder is named in the log when the interface comes free; the log is the file vlog writes under its quota */
+    char ldir[] = "/tmp/screencast-takeover-XXXXXX";
+    assert(mkdtemp(ldir));
+    snprintf(g_log_path, sizeof g_log_path, "%s/bridge.log", ldir);
+    assert((g_log = fopen(g_log_path, "we")));
+    g_quota = mmap(NULL, sizeof *g_quota, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    assert(g_quota != MAP_FAILED);
+    atomic_store(&g_quota->window_ms, (long long)(now_us() / 1000));
     g_signal_ok = 1;
     g_busy = 2;
     g_busy_by = "screencast (pid 7, start 77)";
     assert(take_interface() == sv[0]);
     g_signal_ok = 0;
     char logged[512] = "";
-    rewind(g_log);
-    size_t got = fread(logged, 1, sizeof logged - 1, g_log);
+    FILE *lf = fopen(g_log_path, "re");
+    assert(lf);
+    size_t got = fread(logged, 1, sizeof logged - 1, lf);
+    fclose(lf);
     logged[got] = 0;
     assert(strstr(logged, "asking the running Screen Cast bridge (screencast (pid 7, start 77))"));
     assert(strstr(logged, "took the USB video interface from the Screen Cast bridge screencast (pid 7, start 77), signalled through its pidfd"));
     fclose(g_log);
     g_log = NULL;
+    munmap(g_quota, sizeof *g_quota);
+    g_quota = NULL;
+    unlink(g_log_path);
+    rmdir(ldir);
     g_busy = 1000;
     g_busy_by = "pcdisplay (pid 9, start 9)";
     g_opens = 0;
@@ -195,22 +227,31 @@ static void interface_tests(void) {
     assert(take_interface() == -1 && now_us() - t0 < 3000000u);
     g_busy = 0;
 
-    /* no ready marker (its directory is gone): the interface goes back at once, not after FIRST_CLIENT_S */
-    setenv("TG_RUN_DIR", "/nonexistent/tinkerglass-screencast-test", 1);
+    /* no ready marker (its temporary file cannot be made): the interface goes back at once, not after FIRST_CLIENT_S */
+    char dir[] = "/tmp/screencast-ready-XXXXXX";
+    assert(mkdtemp(dir));
+    setenv("TG_RUN_DIR", dir, 1);
+    char blocker[320];
+    snprintf(blocker, sizeof blocker, "%s.tmp", tmp_path(TG_FILE_APP_READY));
+    assert(mkdir(blocker, 0755) == 0);
     g_closes = 0;
     pthread_t t;
-    assert(pthread_create(&t, NULL, run_main, NULL) == 0);
-    for (int i = 0; i < 300 && !atomic_load(&g_main_done); i++) usleep(10000);
-    assert(atomic_load(&g_main_done));
+    assert(pthread_create(&t, NULL, run_usb, NULL) == 0);
+    for (int i = 0; i < 300 && !atomic_load(&g_usb_done); i++) usleep(10000);
+    assert(atomic_load(&g_usb_done));
     pthread_join(t, NULL);
-    assert(atomic_load(&g_main_rc) == 1 && g_closes == 1);
+    assert(atomic_load(&g_usb_rc) == 1 && g_closes == 1);
+    rmdir(blocker);
+    rmdir(dir);
     unsetenv("TG_RUN_DIR");
     close(sv[0]);
     close(sv[1]);
     g_iface = -1;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "--serve")) return bridge_main(argc - 1, argv + 1);
+    if (argc > 1 && !strcmp(argv[1], "--hold-usb")) return hold_usb();
     signal(SIGPIPE, SIG_IGN);
     int frames;
 
@@ -262,6 +303,36 @@ int main(void) {
     why = until_done(999, &frames);
     finish(t);
     assert(frames >= 3 && !strcmp(why, "the PC quit"));
+
+    /* the log past its cap, written by the bridge and a session process that inherited it: each rotation moves a
+     * full log to .1, never the file another process has just reopened */
+    char dir[] = "/tmp/screencast-rotate-XXXXXX";
+    assert(mkdtemp(dir));
+    snprintf(g_log_path, sizeof g_log_path, "%s/bridge.log", dir);
+    assert((g_log = fopen(g_log_path, "we")));
+    g_quota = mmap(NULL, sizeof *g_quota, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    assert(g_quota != MAP_FAILED);
+    atomic_store(&g_quota->window_ms, (long long)(now_us() / 1000));
+    atomic_store(&g_quota->lines, INT_MIN);         /* no quota here: lines enough for several rotations */
+    pid_t kid = fork();
+    assert(kid >= 0);
+    for (int i = 0; i < 1500; i++) vlog("%s %d %0400d", kid ? "bridge" : "session", i, 0);
+    if (!kid) _exit(0);
+    int st;
+    assert(waitpid(kid, &st, 0) == kid && WIFEXITED(st) && !WEXITSTATUS(st));
+    char prev[320];
+    snprintf(prev, sizeof prev, "%s.1", g_log_path);
+    struct stat cur, old;
+    assert(stat(g_log_path, &cur) == 0 && stat(prev, &old) == 0);
+    assert(old.st_size > TG_LIMIT_LOG_BYTES && cur.st_size <= TG_LIMIT_LOG_BYTES + 1024);
+    /* a .1 that cannot be replaced: the log stops at its cap instead of growing on */
+    unlink(prev);
+    assert(mkdir(prev, 0755) == 0);
+    for (int i = 0; i < 1500; i++) vlog("bridge %d %0400d", i, 0);
+    assert(!g_log && stat(g_log_path, &cur) == 0 && cur.st_size <= TG_LIMIT_LOG_BYTES + 1024);
+    rmdir(prev);
+    unlink(g_log_path);
+    rmdir(dir);
 
     /* STAT covers the interval up to when the counters were read, not up to when it went out */
     g_sample_age = 300000;

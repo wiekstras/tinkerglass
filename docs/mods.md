@@ -85,7 +85,8 @@ A mod needs code inside the stock UI or a program (or both). Modules whose id st
 - In the More menu the mods' entries come first, by `priority` (lower = higher up), and DJI's own entries (Wireless Streaming) after them.
 - Menu entries start `mods/<id>/bin/<run>` with fork/exec (no shell), in their own session,
   without `LD_PRELOAD`, with `TG_MOD_ID`, `TG_RUN_DIR`, `TG_DATA_DIR`, `TG_CONFIG_FILE` and
-  `TG_RUN_ROOT` set.
+  `TG_RUN_ROOT` set, and `TG_LAUNCHED_BY`: `menu` for a tap, `request` for a launch request
+  (`tg dev open`, the control link's launch), so an app can tell a press on the goggles from a host's start.
 
 ## Code inside dji_glasses
 

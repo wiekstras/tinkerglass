@@ -64,6 +64,7 @@
 #define TG_FILE_SCREENCAP "display/screencap.bgra"
 #define TG_FILE_VIDEO_LOCK "video.lock"
 #define TG_FILE_BRIDGE_LOG "bridge.log"
+#define TG_FILE_SCREENCAST_LOCK "bridge.lock"
 #define TG_FILE_LAUNCH_REQ "menu/launch.req"
 #define TG_FILE_POPUP "display/popup"
 #define TG_FILE_POPUP_LOCK "display/popup.lock"
@@ -140,7 +141,7 @@
 #define TG_LIMIT_HUB_STOPPER_MS 3000
 #define TG_LIMIT_LINK_PAYLOAD_MAX 16384
 #define TG_LIMIT_LINK_LAUNCH_TAKE_MS 2000
-#define TG_LIMIT_LINK_READY_MAX_MS 15000
+#define TG_LIMIT_LINK_READY_MAX_MS 30000
 
 #define TG_KEY_BACK_DEV "event0"
 #define TG_KEY_BACK_CODE 158
@@ -214,6 +215,20 @@
 #define TG_LIVEVIEW_CLEAN_QUEUE_FRAMES 1
 #define TG_LIVEVIEW_CLEAN_FRAME_MAX 8388608
 
+#define TG_CAST_NET_PORT 47800
+#define TG_CAST_NET_DISCOVERY_PORT 47801
+#define TG_CAST_NET_HELLO_S 5
+#define TG_CAST_NET_IDLE_S 1800
+#define TG_CAST_NET_CLIENT_SLOTS 4
+#define TG_CAST_NET_LISTEN_BACKLOG 16
+#define TG_CAST_NET_STOP_MS 2000
+#define TG_CAST_NET_SENDBUF_BYTES 262144
+#define TG_CAST_NET_KEEPIDLE_S 10
+#define TG_CAST_NET_KEEPINTVL_S 3
+#define TG_CAST_NET_KEEPCNT 3
+#define TG_CAST_NET_DISCOVERY_PER_S 16
+#define TG_CAST_NET_DISCOVERY_BATCH 32
+#define TG_CAST_NET_LOG_LINES_PER_MIN 60
 #define TG_NETWORK_MOD "network"
 #define TG_NETWORK_BIN "mods/network/bin/network"
 #define TG_NETWORK_STATE_FILE "network.state"

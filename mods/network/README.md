@@ -1,7 +1,7 @@
 # Network
 
-The goggles on a network, for other mods: they ask this one for a link instead of running radio
-code themselves.
+The goggles on a network, for other mods: [Screen Cast](../screencast/README.md) streams over it.
+Mods ask this one for a link instead of running radio code themselves.
 
 - **ap**: the goggles host a WPA2 hotspot `ap_ssid` (default `tinkerglass`, password `ap_psk`, default
   `tinkerglass`) on 2.4 GHz channel `channel` (1 to 13, default 6, Wi-Fi 4), or on 5 GHz channel
@@ -180,6 +180,7 @@ Read stdout. With `changed=1` the link is yours: keep `pid` and `start` and rele
 (after a `network down` by the user) alone. With `changed=0` you did not bring it up: do not take
 it down. One consumer owns a link: a second one that got `changed=0` loses it when the owner
 releases it or the user takes it down, and sees that in `network status`.
+Screen Cast does this (`mods/screencast/bridge/net_ask.c`).
 
 ## Links
 
@@ -235,4 +236,4 @@ command order, refusals, board ini, stale daemons, down, the command runner (exi
 stop), udhcpc's script and the lease renewal, band (scan lists, the out-of-band verdict, the
 hotspot channel against `band`, roaming out), `signal`, and the CLI contract (state file, holder,
 `changed`, exit codes, toggle, `status --json`). `test/settings.test.ts`: the checks the app and
-`tg network` share.
+`tg network` share. Screen Cast's `test/net_ask.test.ts` runs its side against this program.

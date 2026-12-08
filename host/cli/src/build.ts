@@ -109,14 +109,21 @@ export function discoverMods(root: string): { dir: string; manifest: Manifest }[
 }
 
 /** The mods a bundle carries: experimental ones only when asked for (--experimental, or
- * --only naming the mod), and --only leaves out every optional mod it does not name. */
+ * --only naming the mod), and --only leaves out every optional mod it does not name. What a
+ * carried mod requires comes with it, or the bundle could not be installed. */
 export function modsForBuild<T extends { manifest: Manifest }>(
   mods: T[],
   opts: { only?: string[]; experimental?: boolean } = {},
 ): T[] {
-  return mods.filter(({ manifest }) =>
+  const byId = new Map(mods.map((m) => [m.manifest.id, m.manifest]));
+  const carried = new Set(mods.filter(({ manifest }) =>
     (!manifest.experimental || !!opts.experimental || !!opts.only?.includes(manifest.id)) &&
-    (!opts.only || isCore(manifest.id) || opts.only.includes(manifest.id)));
+    (!opts.only || isCore(manifest.id) || opts.only.includes(manifest.id))).map((m) => m.manifest.id));
+  const add = (id: string) => {
+    for (const r of byId.get(id)?.requires ?? []) if (!carried.has(r)) { carried.add(r); add(r); }
+  };
+  for (const id of [...carried]) add(id);
+  return mods.filter((m) => carried.has(m.manifest.id));
 }
 
 /** The version a build gets: package.json's, plus TG_VERSION_SUFFIX when set (CI uses

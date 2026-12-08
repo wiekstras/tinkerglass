@@ -33,7 +33,7 @@ export interface Stat {
   minFrame: number;
   maxFrame: number;
   keys: number;
-  /** mean time from a frame's pts to the end of its write to the USB pump's socket, µs (the endpoint write follows by what the socket buffers) */
+  /** mean time from a frame's pts to the end of its socket write, µs (USB pump or TCP, not delivery) */
   lagUs: number;
   writeMaxUs: number;
 }

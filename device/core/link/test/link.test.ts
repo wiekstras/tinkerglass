@@ -23,7 +23,8 @@ const LINK = join(BIN, "tinkerglass_link");
 // multi-call binary (uutils, Ubuntu 26.04) a copy named "app" is neither.
 const APPS = { demo: join(BIN, "sleeper"), quick: join(BIN, "exiter") };
 const APP_SRC = {
-  demo: "#include <stdlib.h>\n#include <unistd.h>\nint main(int c, char **v) { sleep(c > 1 ? (unsigned)atoi(v[1]) : 30); return 0; }\n",
+  // a second argument "worker": also a child running this same program, as a network Screen Cast session is
+  demo: "#include <stdlib.h>\n#include <unistd.h>\nint main(int c, char **v) { if (c > 2 && fork() == 0) { sleep(30); _exit(0); } sleep(c > 1 ? (unsigned)atoi(v[1]) : 30); return 0; }\n",
   quick: "int main(void) { return 0; }\n",
 };
 const procs: ChildProcess[] = [];
@@ -100,7 +101,7 @@ function startLink(r: Root): ChildProcess {
 }
 
 /** core.menu's part: take the request, start the app; `ready` after readyMs (demo writes it). */
-function playMenu(r: Root, opts: { readyMs?: number } = {}): string[] {
+function playMenu(r: Root, opts: { readyMs?: number; startMs?: number; onRequest?: () => void } = {}): string[] {
   const lines: string[] = [];
   const req = join(r.run, "menu/launch.req");
   r.menu = setInterval(() => {
@@ -108,11 +109,14 @@ function playMenu(r: Root, opts: { readyMs?: number } = {}): string[] {
     const line = readFileSync(req, "utf8").trim();
     unlinkSync(req);
     lines.push(line);
+    opts.onRequest?.();
     const mod = line.split(" ")[0].split(".")[0];
-    const app = spawn(join(r.version, "mods", mod, "bin/app"), ["30"], { stdio: "ignore", detached: true });
-    procs.push(app);
-    if (mod === "demo" && opts.readyMs !== undefined)
-      setTimeout(() => writeFileSync(join(r.run, "demo/ready"), `${app.pid}\n`), opts.readyMs);
+    setTimeout(() => {
+      const app = spawn(join(r.version, "mods", mod, "bin/app"), ["30"], { stdio: "ignore", detached: true });
+      procs.push(app);
+      if (mod === "demo" && opts.readyMs !== undefined)
+        setTimeout(() => writeFileSync(join(r.run, "demo/ready"), `${app.pid}\n`), opts.readyMs);
+    }, opts.startMs ?? 0);
   }, 20);
   return lines;
 }
@@ -205,6 +209,33 @@ describe("core.link", { timeout: 60_000 }, () => {
       const replaced = await l.launch({ entry: "demo.app", replace: true, readyTimeoutMs: 5000 });
       assert.equal(replaced.code, Code.OK);
       assert.notEqual(replaced.pid, res.pid, "a new process, not the old one's ready marker");
+      await l.close();
+    } finally { cleanup(r); }
+  });
+
+  test("launch over a running app: its workers are not the app (the old one leaving, the new one not yet there)", async () => {
+    const r = makeRoot();
+    startLink(r);
+    const old = spawn(join(r.version, "mods/demo/bin/app"), ["30", "worker"], { stdio: "ignore", detached: true });
+    procs.push(old);
+    const children = `/proc/${old.pid}/task/${old.pid}/children`;
+    await until(() => existsSync(children) && readFileSync(children, "utf8").trim() !== "", 5000, "the old app's worker");
+    const worker = Number(readFileSync(children, "utf8").trim().split(" ")[0]);
+    writeFileSync(join(r.run, "demo/ready"), `${old.pid}\n`);
+    // the menu takes the request: the old app stops its worker at 100 ms and leaves at 200 ms, the new app comes at 500 ms
+    playMenu(r, { readyMs: 100, startMs: 500, onRequest: () => {
+      setTimeout(() => process.kill(worker, "SIGKILL"), 100);
+      setTimeout(() => process.kill(old.pid!, "SIGKILL"), 200);
+    } });
+    try {
+      const l = await connect(r);
+      await l.hello(Role.PC_APP, "test", 4000);
+      const res = await l.launch({ entry: "demo.app", replace: true, readyTimeoutMs: 5000 });
+      assert.equal(res.code, Code.OK, "a worker that left is not a start that failed");
+      assert.equal(res.ready, true);
+      assert.notEqual(res.pid, old.pid);
+      assert.notEqual(res.pid, worker);
+      assert.equal(readFileSync(join(r.run, "demo/ready"), "utf8").trim(), String(res.pid));
       await l.close();
     } finally { cleanup(r); }
   });

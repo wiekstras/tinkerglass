@@ -36,7 +36,7 @@ export function installedNetwork(config: Record<string, string>): Network {
 }
 
 const MODE: Record<Mode, string> = {
-  off: "off: nothing is brought up, and a link that is up goes down",
+  off: "off: nothing is brought up; Screen Cast uses USB unless a link is already up",
   ap: "ap: the goggles' own Wi-Fi hotspot",
   join: "join: the goggles join a Wi-Fi network",
 };
@@ -64,7 +64,8 @@ export function networkText(n: Network, showPsk: boolean): string {
   else if (n.mode === "join") lines.push("address:   given by the network's DHCP");
   for (const [f, why] of Object.entries(problems(n))) lines.push(`warning: the network program refuses the stored --${f}: it ${why}`);
   lines.push(
-    "More → Network on the goggles brings it up and down; a mod that needs it brings it up itself when the mode is not off. A change applies at once: a link that is up comes up again with it.",
+    "More → Network starts or stops the link. More → Screen Cast reuses it or asks for the configured mode. A change of mode or settings in use applies at once.",
+    "watch:     tg screencast (USB); on the network use --discover or --host=ADDRESS (no password: anyone on that network can watch)",
   );
   return lines.join("\n");
 }

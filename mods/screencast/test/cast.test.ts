@@ -377,3 +377,26 @@ test("a start given up while its own control link never finishes closing still g
     delete seam.control;
   }
 });
+
+test("a network start given up while waiting for the bridge ends at once and closes the connection", async () => {
+  const ctl = new AbortController();
+  let closed = false;
+  const pipe = { send: async () => {}, recv: () => new Promise<Uint8Array>(() => {}), close: async () => { closed = true; } };
+  const t0 = performance.now();
+  setTimeout(() => ctl.abort(), 100);
+  await assert.rejects(startCast({ ...opts(new Health(false)), usb: undefined, pipe, signal: ctl.signal }), /cancelled/);
+  assert.ok(performance.now() - t0 < 3000, `${performance.now() - t0} ms`);
+  assert.equal(closed, true);
+});
+
+test("a network start given up before it began writes nothing", async () => {
+  const ctl = new AbortController();
+  ctl.abort();
+  let writes = 0, closed = false;
+  const pipe = { send: async () => { writes++; }, recv: () => new Promise<Uint8Array>(() => {}), close: async () => { closed = true; } };
+  const health = new Health(false);
+  await assert.rejects(startCast({ ...opts(health), usb: undefined, pipe, signal: ctl.signal }), /cancelled/);
+  assert.equal(writes, 0);
+  assert.equal(closed, true);
+  assert.equal(health.snapshot().state, "ended");
+});

@@ -7,13 +7,14 @@
  *      <id>\t<priority>\t<label>\t<subtitle>\t<icon>\t<run>\t<args>
  *    where icon and run are install-relative paths. A tap starts `run` with
  *    fork/exec (no shell), in its own session, without our LD_PRELOAD, with
- *    TG_MOD_ID / TG_RUN_DIR / TG_DATA_DIR / TG_CONFIG_FILE / TG_RUN_ROOT set;
+ *    TG_MOD_ID / TG_RUN_DIR / TG_DATA_DIR / TG_CONFIG_FILE / TG_RUN_ROOT set,
+ *    and TG_LAUNCHED_BY=menu;
  *  - the "menu" service (tg_menu_api) for entries with a C callback.
  *
  * Launch requests: a line "<entry id or mod id> [extra args...]" in
- * run/menu/launch.req starts that entry's app exactly as a tap does (same
- * environment, same SELinux domain as the UI), with the extra args after the
- * entry's own. Hosts use it (`tg dev open`, eyepiece-pc) instead of starting apps
+ * run/menu/launch.req starts that entry's app as a tap does (same environment
+ * except TG_LAUNCHED_BY=request, same SELinux domain as the UI), with the extra
+ * args after the entry's own. Hosts use it (`tg dev open`, eyepiece-pc) instead of starting apps
  * from the ADB shell, whose domain and environment differ.
  *
  * Order: our entries first (by priority), then DJI's own: the stock Reload runs on data that
@@ -191,26 +192,28 @@ static void build_app_env(void) {
         if (strncmp(environ[i], "LD_PRELOAD=", 11) && strncmp(environ[i], "TG_", 3)) g_app_env[k++] = environ[i];
 }
 
-static void launch(const slot_t *s) {
+/* by: "menu" for a tap, "request" for a launch request; the app reads it as TG_LAUNCHED_BY */
+static void launch(const slot_t *s, const char *by) {
     char run_dir[256], data_dir[256], cfg[256];
     H->path(TG_PATH_KIND_RUN, s->mod, run_dir, sizeof run_dir);
     H->path(TG_PATH_KIND_DATA, s->mod, data_dir, sizeof data_dir);
     H->path(TG_PATH_KIND_CONFIG, s->mod, cfg, sizeof cfg);
-    char e_mod[96], e_run[300], e_data[300], e_cfg[300], e_root[300];
+    char e_mod[96], e_run[300], e_data[300], e_cfg[300], e_root[300], e_by[32];
     snprintf(e_mod, sizeof e_mod, "TG_MOD_ID=%s", s->mod);
     snprintf(e_run, sizeof e_run, "TG_RUN_DIR=%s", run_dir);
     snprintf(e_data, sizeof e_data, "TG_DATA_DIR=%s", data_dir);
     snprintf(e_cfg, sizeof e_cfg, "TG_CONFIG_FILE=%s", cfg);
     snprintf(e_root, sizeof e_root, "TG_RUN_ROOT=%s", TG_PATH_RUN);
+    snprintf(e_by, sizeof e_by, "TG_LAUNCHED_BY=%s", by);
 
     int nbase = 0;
     while (g_app_env && g_app_env[nbase]) nbase++;
-    char **envp = calloc((size_t)nbase + 6, sizeof(char *));
+    char **envp = calloc((size_t)nbase + 7, sizeof(char *));
     char *argv[MAX_ARGS + 2];
     if (!envp) return;
     for (int i = 0; i < nbase; i++) envp[i] = g_app_env[i];
     envp[nbase] = e_mod; envp[nbase + 1] = e_run; envp[nbase + 2] = e_data;
-    envp[nbase + 3] = e_cfg; envp[nbase + 4] = e_root;
+    envp[nbase + 3] = e_cfg; envp[nbase + 4] = e_root; envp[nbase + 5] = e_by;
     argv[0] = (char *)s->run;
     for (int i = 0; i < s->nargs; i++) argv[i + 1] = (char *)s->args[i];
     argv[s->nargs + 1] = NULL;
@@ -236,7 +239,7 @@ static void on_tap(void *obj) {
     if (!s) return;
     TG_LOG(H, TG_INFO, "tap: %s", s->id);
     if (s->on_select) s->on_select(s->ctx);
-    else if (s->run[0]) launch(s);
+    else if (s->run[0]) launch(s, "menu");
 }
 
 /* ---- launch requests ------------------------------------------------------ */
@@ -256,7 +259,7 @@ static void launch_request(char *line) {
     for (char *a = strtok_r(NULL, " ", &save); a && c.nargs < MAX_ARGS; a = strtok_r(NULL, " ", &save))
         snprintf(c.args[c.nargs++], sizeof c.args[0], "%s", a);
     TG_LOG(H, TG_INFO, "launch request: %s (%d arg%s)", c.id, c.nargs, c.nargs == 1 ? "" : "s");
-    launch(&c);
+    launch(&c, "request");
 }
 
 static void *launch_worker(void *arg) {

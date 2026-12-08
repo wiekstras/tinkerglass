@@ -29,9 +29,8 @@
  *           made: MDC callbacks), u32 sent (FRAM records), u32 dropped
  *           (frames the bridge threw away or skipped), u32 queue (frames waiting now), u32 bytes
  *           (frame bytes sent), u32 min_frame, u32 max_frame, u32 keys (IDR frames sent),
- *           u32 lag_us (mean time from a frame's pts to the end of its write to the USB pump's
- *           socket: the endpoint write lags it by what the socket buffers), u32 write_max_us
- *           (longest such write); once a second
+ *           u32 lag_us (mean time from a frame's pts to the end of its socket write, to the USB
+ *           pump or the TCP client; not delivery), u32 write_max_us (longest such write); once a second
  *     DONE  reason (text)
  *
  * The interface's endpoints may still hold bytes of an earlier session in either direction.

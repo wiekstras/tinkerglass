@@ -1,7 +1,14 @@
+<script module lang="ts">
+  import { LISTENER_FIELDS } from "./settings.ts";
+  /** The settings this panel shows itself (Listeners.svelte); the mod card's form leaves them out. */
+  export const handles: string[] = [...LISTENER_FIELDS];
+</script>
+
 <script lang="ts">
   // Screen Cast panel: the goggles' liveview or the drone's camera on this page, over the USB video
   // interface. The bridge is started through the control link; no ADB involved.
   import { onDestroy, onMount } from "svelte";
+  import Listeners from "./Listeners.svelte";
   import { app } from "#web/app.svelte.ts";
   import Message from "#web/components/Message.svelte";
   import { Role } from "#core/link.ts";
@@ -164,6 +171,7 @@
   {#if note}<div class="small muted"><Message text={note} /></div>{/if}
 </div>
 {/if}
+<Listeners />
 
 <style>
   .tight { gap: 8px; }

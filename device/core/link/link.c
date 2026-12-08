@@ -158,7 +158,21 @@ static int runs(pid_t pid, const char *run) {
     return !strcmp(exe, run);
 }
 
-/* A process running `run`, other than `skip`; 0 if none. */
+/* The parent of pid (field 4 of /proc/<pid>/stat, after the command that may hold spaces and parentheses); 0 if unknown. */
+static pid_t parent_of(pid_t pid) {
+    char p[64], b[512];
+    snprintf(p, sizeof p, "/proc/%d/stat", (int)pid);
+    FILE *f = fopen(p, "re");
+    size_t n = f ? fread(b, 1, sizeof b - 1, f) : 0;
+    if (f) fclose(f);
+    b[n] = 0;
+    const char *rp = strrchr(b, ')');
+    int ppid = 0;
+    return rp && sscanf(rp + 1, " %*c %d", &ppid) == 1 ? (pid_t)ppid : 0;
+}
+
+/* A process running `run`, other than `skip`; 0 if none. A process whose parent runs the same program is one of its
+ * workers (Screen Cast's network sessions), not the app a launch started or replaced. */
 static pid_t find_pid(const char *run, pid_t skip) {
     DIR *d = opendir("/proc");
     if (!d) return 0;
@@ -167,7 +181,7 @@ static pid_t find_pid(const char *run, pid_t skip) {
     while (!found && (de = readdir(d))) {
         if (de->d_name[0] < '1' || de->d_name[0] > '9') continue;
         pid_t pid = (pid_t)atoi(de->d_name);
-        if (pid != skip && runs(pid, run)) found = pid;
+        if (pid != skip && runs(pid, run) && !runs(parent_of(pid), run)) found = pid;
     }
     closedir(d);
     return found;

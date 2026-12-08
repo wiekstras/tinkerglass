@@ -63,6 +63,7 @@
     "screencap": "display/screencap.bgra",
     "video_lock": "video.lock",
     "bridge_log": "bridge.log",
+    "screencast_lock": "bridge.lock",
     "launch_req": "menu/launch.req",
     "popup": "display/popup",
     "popup_lock": "display/popup.lock",
@@ -143,7 +144,7 @@
     "hub_stopper_ms": 3000,
     "link_payload_max": 16384,
     "link_launch_take_ms": 2000,
-    "link_ready_max_ms": 15000
+    "link_ready_max_ms": 30000
   },
   "keys_note": "Hardware buttons as the UI reads them (getevent on fw 01.00.1600). The joystick (omc_keys, a uinput device) reports both axes mirrored: pushing it up sends KEY_DOWN. A physical press lasts about 240 ms; injected taps use key_hold_ms (100): with sendevent process overhead, 240 ms sometimes auto-repeats.",
   "keys": {
@@ -214,6 +215,23 @@
     "first_frame_ms": 3000,
     "queue_frames": 1,
     "frame_max": 8388608
+  },
+  "screencast_net": {
+    "$comment": "Screen Cast's network listeners: defaults (also shown in mod.json), deadlines and resource limits. One client casts; other slots return a busy response. listen_backlog: connections waiting to be accepted, so a burst is not dropped while the bridge is busy. Only a casting PC or a matching discovery request resets idle_s. log_lines_per_min: the bridge log lines (all its processes together) that reach /data in a minute, so a connection rate is not a flash write rate (I7).",
+    "port": 47800,
+    "discovery_port": 47801,
+    "hello_s": 5,
+    "idle_s": 1800,
+    "client_slots": 4,
+    "listen_backlog": 16,
+    "stop_ms": 2000,
+    "sendbuf_bytes": 262144,
+    "keepidle_s": 10,
+    "keepintvl_s": 3,
+    "keepcnt": 3,
+    "discovery_per_s": 16,
+    "discovery_batch": 32,
+    "log_lines_per_min": 60
   },
   "network": {
     "$comment": "The network mod's program (run with its run dir and config) and shared state file; see mods/network/README.md. hold_poll_ms is the holder's polling interval; stop_wait_ms is the teardown grace. up_ms is the consumer's budget for one bring-up attempt, including a preceding teardown and a cold join (driver, interface, association and DHCP). A caller behind another up shares its result, even on failure; behind a down it waits and then tries. The log starts anew (the last one kept as .1) with each bring-up and once it passes log_max_bytes.",

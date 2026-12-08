@@ -25,3 +25,10 @@ test("--only=<experimental id> implies it and drops the other optional mods", ()
 test("--only=<other mod> still leaves the experimental one out", () => {
   assert.deepEqual(ids(modsForBuild(mods, { only: ["background"] })), ["core.menu", "background"]);
 });
+
+test("a carried mod brings what it requires, experimental or not named by --only", () => {
+  const all = [...mods, { dir: "net", manifest: { id: "net", experimental: true } as Manifest },
+    { dir: "cast", manifest: { id: "cast", experimental: true, requires: ["net"] } as Manifest }];
+  assert.deepEqual(ids(modsForBuild(all, { only: ["cast"] })), ["core.menu", "net", "cast"]);
+  assert.deepEqual(ids(modsForBuild(all)), ["core.menu", "background"]);
+});

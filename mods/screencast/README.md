@@ -1,6 +1,6 @@
 # Screen Cast
 
-The drone's video on a PC, over USB, from one of two sources:
+The drone's video on a PC, over USB or the network (Wi-Fi, through the Network mod), from one of two sources:
 
 - **liveview** (default): the stream the goggles already encode for the phone app: the drone's
   video composited with the OSD, H.264 1920x1080, taken from DJI's media data service and
@@ -51,15 +51,15 @@ player takes it; the first frame the PC gets is an IDR frame. The PC sees no gap
 when it reads too slowly the bridge drops what is queued and resumes at the next IDR frame
 (under a second) instead of sending broken pictures.
 
-The PC sends its choices in its HELO; the goggles keep no settings for this mod.
+The PC sends its source and frame settings in HELO. The goggles store only the network listener settings below.
 
 ## Stream health
 
 Every second the bridge sends a `STAT` record (frames the source made, sent and dropped, queue
 depth, bytes, smallest and largest frame, key frames, mean delay from a frame's stamp to the end
-of its write to the USB pump's socket, longest such write; the endpoint write follows by what
-the socket buffers). The PC adds what only it knows: frames received and shown,
-Mbit/s of video and of all USB reads, frame sizes, key-frame interval, frames its decoder
+of its socket write, longest such write). On USB this is the pump's socket, before its buffered
+endpoint write; on TCP it is the client socket, not delivery to the PC. The PC adds frames received
+and shown, Mbit/s of video and of all reads, frame sizes, key-frame interval, frames its decoder
 skipped, the decoder queue, and a latency estimate (the bridge's stamp to the picture on the
 page; the offset between the two clocks comes from PING/PONG round trips, the shortest one
 wins; the encoder's own delay and the display's are not included). The panel shows it with two
@@ -108,6 +108,66 @@ them rather than a fake one.
   frame's format, size, strides and plane count to the bridge log. The session ends with the
   reason on a missing library or symbol, an unavailable channel, no frame (no link), a changed
   frame size, or the service dying.
+
+## Over the network
+
+The link is the [Network mod](../network/README.md)'s (Screen Cast requires it: a build or install
+of Screen Cast carries it). When its link is up or coming up, or its mode is `ap` or `join`, the
+menu entry asks it for the link (`network up`, which waits for the address) and serves the same
+protocol as over USB (the wire format below, no new records) on TCP port `port` (47800) of the
+link's address instead of the USB interface. Choosing the menu entry again stops the bridge (a
+watching PC gets DONE); it takes the link down only when it brought it up, and only while that
+link is still the one it got (`network down --holder=`): a link the user took down and brought up
+again meanwhile stays up. When the Network mod no longer holds that link (taken down, replaced, or
+given up to DJI's own Wi-Fi, which may keep the address), the bridge closes its listeners and
+ends the session. After 30 minutes without a casting PC or a discovery request on the link the
+bridge exits. Only a tap in the menu serves the network: a launch request (`tg screencast` without
+`--host` or `--discover`, the panel, `tg dev open`) always starts the bridge for USB, replacing a
+running one.
+
+```sh
+tg network --mode=ap --ap_psk='a long passphrase'  # or --mode=join --ssid=home --psk='…'
+# then More → Screen Cast on the goggles, and on the PC:
+tg screencast --host=192.168.4.1                    # ap, once the PC has joined the hotspot
+tg screencast --discover                            # ap or join: finds the goggles
+```
+
+A web page cannot play the network stream (a browser opens no raw TCP or UDP connections):
+`tg screencast` receives it (ffplay, `--tcp` for OBS, `--out` to record); the panel's own viewer
+always uses USB.
+
+Changing `port`, `discovery` or `discovery_port` while serving updates the listeners without
+restarting the session or interrupting a connected viewer. The panel saves a port only when it is
+one (1 to 65535); an empty value is the default, and any other value set with `tg config` that is not a
+port is logged and the default is used. A stopped bridge stays stopped. If a requested port cannot bind, the old listener stays
+active and the bridge logs the reason; choose a free port instead.
+
+- **Discovery**: while `discovery` is on the bridge answers a UDP datagram `TGD?` on `discovery_port`
+  (47801) with `TGD! <ipv4> <port>\n`, the address and port of its TCP listener. Only requests on the
+  Network link's interface and address get a reply. If that address disappears, restart Screen Cast
+  on the new link. The PC sends its request to the directed broadcast of each interface and to the
+  hotspot address (192.168.4.1) every 250 ms. In `join` mode the goggles' Wi-Fi chip (`sprdwl`) sleeps between frames
+  addressed to it and then drops broadcasts (`iw ... set power_save off` does not change that; on
+  hardware an idle bridge received nothing for over a minute while unicast still worked). So after
+  1 s without an answer the PC sends the request to each address of its networks of up to 1024
+  addresses (/22), nearest to its own first, 160 a second; a frame to the goggles' own address
+  wakes the chip. That takes up to about 9 s on a /22; `--host=ADDRESS` skips it. A
+  `discovery_port` other than 47801 needs `--discover --discovery-port=PORT`. The PC takes only a
+  reply whose address is the one it came from, so a responder cannot point it at another host.
+- **Raw NV12 is limited**: 720x540 at 30 fps is about 125 Mbit/s, which Wi-Fi 4 does not carry.
+  Over the network the bridge refuses `--scale=1` and `--scale=2` with "NV12 over the network
+  needs --scale=4" (360x270, about 31 Mbit/s). The H.264 liveview (20 Mbit/s at most) is the default.
+- **Security**: the stream has no authentication or encryption: anyone on the network can watch.
+  Change the hotspot's default password, or use `join` on a network you trust. The TCP listener is
+  bound to the link's address. The UDP discovery socket is bound to every address (a directed
+  broadcast reaches no other), but it answers only requests that arrive on the link's interface and
+  address; `discovery=0` closes it.
+- **Ownership is lost on a crash**: the Network mod has a link up and its holder running before the
+  bridge reads `changed=1`. A bridge killed in that window (or later, by SIGKILL) never releases
+  the link, and the next bridge sees it as already up (`changed=0`) and leaves it up when it stops:
+  take it down with More → Network or `network down`.
+- Host tests: `test/net.test.ts` (discovery and the listener), `test/net_client.test.ts` (the PC
+  side), `test/net_ask.test.ts` (asking the Network mod for the link, against its program).
 
 ## Wire format
 
