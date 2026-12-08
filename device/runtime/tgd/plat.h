@@ -23,11 +23,20 @@ int plat_set_label(const char *path, const char *label);
  * Host builds always answer -1. */
 int plat_get_label(const char *path, char *out, size_t n);
 
-/* RAM installs: a tmpfs over the vendor root. Host builds simulate the mount
- * with a marker file under $TG_ROOT/mounts/ (and wipe the directory on umount). */
+/* RAM installs: a tmpfs over the vendor root. Host builds simulate the mount with a marker
+ * file under $TG_ROOT/mounts/; what was below waits there (`<dir>.under`) until the umount. */
 int plat_is_tmpfs(const char *path);                 /* 1 yes, 0 no */
 int plat_mount_tmpfs(const char *path, long bytes);  /* 0 ok */
 int plat_umount(const char *path);                   /* lazy (MNT_DETACH); 0 ok */
+
+/* Bytes still free for us on the filesystem at `mountpoint`; LLONG_MAX if unknown (a write
+ * then reports a full filesystem). Host builds with $TG_TEST_VENDOR_BYTES: that minus the files
+ * below the mount point (as on the goggles, a tmpfs's content doesn't count, what it hides does). */
+long long plat_free_bytes(const char *mountpoint);
+
+/* This boot's id (/proc/sys/kernel/random/boot_id, without dashes); 0 ok. Host builds:
+ * $TG_TEST_BOOT_ID if set. */
+int plat_boot_id(char *out, size_t n);
 
 /* 1 if the key is held or used (pressed, released) during the next window_ms. */
 int plat_key_bypass(int code, long window_ms);

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
@@ -22,10 +22,37 @@ after(() => rmSync(BIN_DIR, { recursive: true, force: true }));
 
 // ---- fixtures ----------------------------------------------------------------
 
-function makeRoot(): Root {
-  const dir = mkdtempSync(join(tmpdir(), "tgd-root-"));
+function makeRoot(base = tmpdir()): Root {
+  const dir = mkdtempSync(join(base, "tgd-root-"));
   makeFakeRoot(dir);
   return { dir, env: fakeEnv(dir) };
+}
+
+/** The same goggles after a restart: tgd sees another boot id. */
+const rebooted = (r: Root, env: NodeJS.ProcessEnv = {}): Root => ({ ...r, env: { ...r.env, ...env, TG_TEST_BOOT_ID: "f".repeat(32) } });
+const withEnv = (r: Root, env: NodeJS.ProcessEnv): Root => ({ ...r, env: { ...r.env, ...env } });
+const vendorEntries = (r: Root) => readdirSync(join(r.dir, "vendor/tinkerglass")).sort();
+const retired = (r: Root, dir: unknown) =>
+  vendorEntries(r).some((e) => new RegExp(`^\\.retired-[0-9a-f]{32}-\\d+-${String(dir).replace(/\./g, "\\.")}$`).test(e));
+
+/** A base directory where a write lease sees executed and mapped files: not overlayfs (a lease
+ *  there is taken on the overlay inode while the mapping holds the real one) and not noexec
+ *  (LD_PRELOAD, exec). None of the candidates qualifying fails the test instead of skipping it. */
+function leaseBase(): string {
+  const unesc = (s: string) => s.replace(/\\([0-7]{3})/g, (_, o: string) => String.fromCharCode(parseInt(o, 8)));
+  const mounts = readFileSync("/proc/self/mountinfo", "utf8").trim().split("\n").map((l) => {
+    const [pre, post] = l.split(" - ");
+    const f = pre.split(" ");
+    return { point: unesc(f[4]), opts: f[5].split(","), fstype: post.split(" ")[0] };
+  });
+  for (const base of [tmpdir(), "/dev/shm"]) {
+    if (!existsSync(base)) continue;
+    const real = realpathSync(base);
+    const under = mounts.filter((m) => m.point === "/" || real === m.point || real.startsWith(m.point + "/"));
+    const m = under.reduce((best, x) => (x.point.length >= best.point.length ? x : best));
+    if (m.fstype !== "overlay" && !m.opts.includes("noexec")) return base;
+  }
+  throw new Error("no temporary directory supports leases on executed and mapped files (overlayfs or noexec)");
 }
 
 interface Root {
@@ -184,15 +211,31 @@ describe("commit", () => {
     const rb = tgd(r, "rollback");
     assert.equal(rb.ok, true);
     assert.equal(readlinkSync(join(r.dir, "vendor/tinkerglass/current")), v1);
-    assert.ok(!existsSync(join(r.dir, "vendor/tinkerglass", v2)));
+    assert.ok(retired(r, v2), "the replaced version leaves its name, its files stay linked");
     tgd(r, "commit", stage(r, { version: "0.3.0" }));
     assert.equal(tgd(r, "finalize").ok, true);
     assert.deepEqual(tgd(r, "status").other_versions, []);
+    assert.ok(retired(r, v1) && retired(r, v2));
+    assert.equal(tgd(rebooted(r), "finalize").ok, true);
+    assert.deepEqual(vendorEntries(r), ["boot.rc", "current", String(readlinkSync(join(r.dir, "vendor/tinkerglass/current")))],
+      "a later boot deletes what an earlier one retired");
     assert.ok(vendorRo(r));
   });
 
+  test("revert: refused unless `from` is current; when the swap is done, it says so even if /vendor stays writable", () => {
+    const r = makeRoot();
+    const a = tgd(r, "commit", stage(r, { version: "0.1.0" })).dir;
+    const b = tgd(r, "commit", stage(r, { version: "0.2.0" })).dir;
+    const stale = tgd(r, "revert", String(a), String(b));
+    assert.equal(stale.ok, false);
+    assert.match(String(stale.error), /a later install replaced it/);
+    const res = tgd(withEnv(r, { TG_TEST_REMOUNT_RO_FAIL: "1" }), "revert", String(b), String(a));
+    assert.deepEqual([res.ok, res.swapped, res.current], [false, true, a]);
+    assert.match(String(res.error), /rolled back, but \/vendor is NOT read-only/);
+  });
+
   test("finalize keeps the switched session's executable linked until it stops", async () => {
-    const r = makeRoot(), run = "data/vendor/tinkerglass/run", binaries = { "bin/tgd": readFileSync(TGD) };
+    const r = makeRoot(leaseBase()), run = "data/vendor/tinkerglass/run", binaries = { "bin/tgd": readFileSync(TGD) };
     const first = tgd(r, "commit", stage(r, { binaries }));
     const exe = join(r.dir, "vendor/tinkerglass", String(first.dir), "bin/tgd");
     const info = () => read(r, `${run}/session`);
@@ -202,20 +245,22 @@ describe("commit", () => {
       const before = info(), procExe = `/proc/${/tgd=(\d+)/.exec(before)![1]}/exe`;
       const next = tgd(r, "commit", stage(r, { version: "0.2.0", binaries }));
       assert.equal(next.previous, first.dir);
+      assert.equal(tgd(r, "revert", String(first.dir), String(next.dir)).ok, false);
+      assert.equal(info(), before, "a refused revert leaves the session running");
       writeFileSync(join(r.dir, run, "switch.req"), "switch\n");
       await until(() => read(r, "ui.log").includes(`${next.dir}/lib/loader.so`) && info() !== before && info().includes("healthy=1"));
       assert.equal(tgd(r, "finalize").ok, true);
-      assert.equal(readlinkSync(procExe), exe);   // not "(deleted)", even though current changed
+      assert.equal(readlinkSync(procExe), exe);   // not "(deleted)" nor renamed, even though current changed
       assert.deepEqual(tgd(r, "status").other_versions, [first.dir]);
       assert.ok(vendorRo(r));
     } finally { assert.equal(tgd(r, "stop").ok, true); }
     assert.equal(tgd(r, "finalize").ok, true);
-    assert.ok(!existsSync(exe));
+    assert.ok(!existsSync(exe) && retired(r, first.dir));
     assert.ok(vendorRo(r));
   });
 
   test("a mapping alone pins a version without making the next install roll back to it", async () => {
-    const r = makeRoot(), so = join(BIN_DIR, "pin.so");
+    const r = makeRoot(leaseBase()), so = join(BIN_DIR, "pin.so");
     assert.equal(spawnSync("cc", ["-shared", "-fPIC", "-x", "c", "/dev/null", "-o", so]).status, 0);
     const a = tgd(r, "commit", stage(r, { binaries: { "lib/loader.so": readFileSync(so) } })).dir;
     const mapped = join(r.dir, "vendor/tinkerglass", String(a), "lib/loader.so");
@@ -225,17 +270,97 @@ describe("commit", () => {
       await until(() => maps().includes(mapped));
       const b = tgd(r, "commit", stage(r, { version: "0.2.0" })).dir;
       const c = tgd(r, "commit", stage(r, { version: "0.3.0" })).dir;
-      const stale = tgd(r, "rollback", String(a), String(b));
-      assert.equal(stale.ok, false, "a rollback of a replaced install refuses");
-      assert.match(String(stale.error), /a later install replaced it/);
-      assert.deepEqual(tgd(r, "rollback", String(b), String(c)), { ok: true, current: b, removed: c });
+      assert.deepEqual(tgd(r, "revert", String(c), String(b)), { ok: true, swapped: true, current: b });
       assert.deepEqual(tgd(r, "status").other_versions, [a]);
       assert.ok(maps().includes(mapped + "\n"));
       assert.ok(vendorRo(r));
     } finally { holder.kill(); await exited(holder); }
     assert.equal(tgd(r, "finalize").ok, true);
-    assert.ok(!existsSync(mapped));
+    assert.ok(!existsSync(mapped) && retired(r, a));
     assert.ok(vendorRo(r));
+  });
+
+  test("low space: only versions an earlier boot retired are reclaimed, a pending rollback target stays", () => {
+    const r = makeRoot(), pad = { binaries: { menu: Buffer.alloc(200_000) } };
+    const small = withEnv(r, { TG_TEST_VENDOR_BYTES: String(4 * 1024 * 1024 + 500_000) });
+    const a = tgd(small, "commit", stage(r, { version: "0.1.0", ...pad })).dir;
+    const b = tgd(small, "commit", stage(r, { version: "0.2.0", ...pad })).dir;
+    // no finalize: the host lost the goggles during the health check
+    const full = tgd(small, "commit", stage(r, { version: "0.3.0", ...pad }));
+    assert.equal(full.ok, false);
+    assert.match(String(full.error), /not enough space/);
+    assert.deepEqual(tgd(r, "revert", String(b), String(a)), { ok: true, swapped: true, current: a });
+    assert.equal(tgd(small, "commit", stage(r, { version: "0.3.0", ...pad })).ok, false, "retired in this boot: kept");
+    assert.ok(retired(r, b));
+    const c = tgd(rebooted(small), "commit", stage(r, { version: "0.3.0", ...pad }));
+    assert.equal(c.ok, true, JSON.stringify(c));
+    assert.ok(!retired(r, b));
+    assert.ok(vendorRo(r));
+  });
+
+  test("low space under a RAM try: what an earlier boot retired on /vendor is reclaimed from below it", () => {
+    const r = makeRoot(), pad = { binaries: { menu: Buffer.alloc(200_000) } };
+    const small = withEnv(r, { TG_TEST_VENDOR_BYTES: String(4 * 1024 * 1024 + 500_000) });
+    const a = tgd(small, "commit", stage(r, { version: "0.1.0", ...pad })).dir;
+    tgd(small, "commit", stage(r, { version: "0.2.0", ...pad }));
+    assert.equal(tgd(small, "finalize").ok, true);
+    assert.ok(retired(r, a));
+    const later = rebooted(small);
+    assert.equal(tgd(later, "commit", stage(r, { version: "0.9.0", ...pad }), "--ram").ok, true);
+    assert.ok(!retired(r, a), "hidden under the RAM try");
+    const c = tgd(later, "commit", stage(r, { version: "0.3.0", ...pad }));
+    assert.equal(c.ok, true, JSON.stringify(c));
+    assert.equal(c.ram, false);
+    assert.ok(!vendorEntries(r).some((e) => e.startsWith(".retired-")));
+    assert.ok(vendorRo(r));
+  });
+
+  test("commands that change the install wait for each other", async () => {
+    const r = makeRoot();
+    tgd(r, "commit", stage(r));
+    const holder = spawn("flock", [join(r.dir, "vendor"), "sleep", "1"], { stdio: "ignore" });
+    try {
+      await sleep(300);
+      const t = Date.now();
+      assert.equal(tgd(r, "finalize").ok, true);
+      assert.ok(Date.now() - t >= 500, "finalize waited for the lock");
+    } finally { await exited(holder); }
+  });
+
+  test("a vendor root that is a symlink: nothing behind it is touched", () => {
+    const r = makeRoot(), outside = join(r.dir, "outside");
+    mkdirSync(join(outside, "v9.9.9-dead"), { recursive: true });
+    writeFileSync(join(outside, "boot.rc"), "x");
+    symlinkSync(outside, join(r.dir, "vendor/tinkerglass"));
+    assert.equal(tgd(r, "finalize").ok, false);
+    assert.equal(tgd(r, "uninstall").ok, false);
+    assert.equal(tgd(r, "commit", stage(r)).ok, false);
+    assert.deepEqual(readdirSync(outside).sort(), ["boot.rc", "v9.9.9-dead"]);
+    assert.ok(vendorRo(r));
+  });
+
+  test("an unreadable current fails closed: nothing is retired", () => {
+    const r = makeRoot();
+    const a = tgd(r, "commit", stage(r, { version: "0.1.0" })).dir;
+    const b = tgd(r, "commit", stage(r, { version: "0.2.0" })).dir;
+    const cur = join(r.dir, "vendor/tinkerglass/current");
+    rmSync(cur);
+    writeFileSync(cur, "not a symlink");
+    assert.equal(tgd(r, "finalize").ok, false);
+    assert.equal(tgd(r, "commit", stage(r, { version: "0.3.0" })).ok, false);
+    assert.equal(tgd(r, "revert", String(b), String(a)).ok, false);
+    assert.ok(existsSync(join(r.dir, "vendor/tinkerglass", String(a))) && existsSync(join(r.dir, "vendor/tinkerglass", String(b))));
+  });
+
+  test("uninstall --purge from the installed tgd works past a broken data dir", () => {
+    const r = makeRoot(leaseBase());
+    const v = tgd(r, "commit", stage(r, { binaries: { "bin/tgd": readFileSync(TGD) } })).dir;
+    const cfg = join(r.dir, "data/vendor/tinkerglass/config");
+    rmSync(cfg, { recursive: true });
+    writeFileSync(cfg, "not a directory");
+    const p = spawnSync(join(r.dir, "vendor/tinkerglass", String(v), "bin/tgd"), ["uninstall", "--purge"], { env: r.env, encoding: "utf8" });
+    assert.match(p.stdout, /"ok":true/, p.stdout + p.stderr);
+    assert.ok(!existsSync(join(r.dir, "data/vendor/tinkerglass")));
   });
 
   test("the boot rc is installed at a fixed path; a reinstall keeps it byte-identical", () => {
@@ -338,12 +463,15 @@ describe("commit", () => {
     writeFileSync(join(r.dir, "data/vendor/tinkerglass/config/demo.conf"), "x=1\n");
     const res = tgd(r, "uninstall");
     assert.equal(res.ok, true);
-    assert.ok(!existsSync(join(r.dir, "vendor/tinkerglass")));
+    assert.equal(res.left, 1);
+    assert.deepEqual(vendorEntries(r).map((e) => e.replace(/[0-9a-f]{32}/, "B").replace(/-v0\.1\.0-.*/, "")), [".retired-B-0"],
+      "the version that ran this boot stays, inert: no current, no boot rc");
     assert.equal(triggerFiles(r).tag + triggerFiles(r).block, "", "no trigger left for the next boot");
     assert.ok(!existsSync(join(r.dir, "data/vendor/tinkerglass/state")));
     assert.equal(read(r, "data/vendor/tinkerglass/config/demo.conf"), "x=1\n");
     assert.ok(vendorRo(r));
-    tgd(r, "uninstall", "--purge");
+    assert.equal(tgd(rebooted(r), "uninstall", "--purge").left, 0);
+    assert.ok(!existsSync(join(r.dir, "vendor/tinkerglass")), "a later boot's uninstall removes the rest");
     assert.ok(!existsSync(join(r.dir, "data/vendor/tinkerglass")));
   });
 });
@@ -963,11 +1091,9 @@ describe("ram", () => {
     assert.ok(vendorRo(r));
   });
 
-  // (the host simulation doesn't keep what is below a tmpfs, so the real install reappearing is
-  // a hardware check)
   test("leave-ram ends a RAM try at once, without touching /vendor; nothing to leave is fine", () => {
     const r = makeRoot();
-    tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    const a = tgd(r, "commit", stage(r, { version: "0.1.0" })).dir;
     tgd(r, "commit", stage(r, { version: "0.2.0" }), "--ram");
     assert.equal(tgd(r, "arm").ok, false, "a RAM try can't arm");
     const before = remounts(r);
@@ -975,13 +1101,14 @@ describe("ram", () => {
     assert.equal(res.ok, true, JSON.stringify(res));
     assert.equal(res.ram, true);
     assert.ok(!tmpfs(r));
+    assert.equal(readlinkSync(join(r.dir, "vendor/tinkerglass/current")), a, "the install below is current again");
     assert.equal((tgd(r, "status") as unknown as { ram: boolean }).ram, false);
     assert.equal(tgd(r, "leave-ram").ram, false);
     assert.equal(remounts(r), before, "/vendor never remounted");
     assert.ok(vendorRo(r));
   });
 
-  test("uninstall of a RAM try unmounts it and keeps a real install below only if asked to remove everything", () => {
+  test("uninstall of a RAM try unmounts it and uninstalls the real install below", () => {
     const r = makeRoot();
     tgd(r, "commit", stage(r, { version: "0.1.0" }));
     tgd(r, "commit", stage(r, { version: "0.2.0" }), "--ram");
@@ -990,7 +1117,7 @@ describe("ram", () => {
     assert.equal(res.ok, true, JSON.stringify(res));
     assert.equal(res.ram, true);
     assert.ok(!tmpfs(r));
-    assert.ok(!existsSync(join(r.dir, "vendor/tinkerglass")), "uninstall removes everything");
+    assert.ok(vendorEntries(r).every((e) => /^\.retired-[0-9a-f]{32}-0-v0\.1\.0-/.test(e)), vendorEntries(r).join());
     assert.ok(vendorRo(r));
   });
 
@@ -999,6 +1126,7 @@ describe("ram", () => {
     tgd(r, "commit", stage(r), "--ram");
     const before = remounts(r);
     rmSync(join(r.dir, "vendor/tinkerglass"), { recursive: true });   // like a reboot without the mount point
+    rmSync(join(r.dir, "mounts/vendor/tinkerglass.under"), { recursive: true });
     mkdirSync(join(r.dir, "data/vendor/tinkerglass/state"), { recursive: true });
     assert.equal(tgd(r, "uninstall").ok, true);
     assert.equal(remounts(r), before);

@@ -199,17 +199,27 @@ extra safety.
 ### Previous version on `/vendor`
 
 An install writes the new version next to the running one and swaps `current`. Once the new
-version reports healthy, `tgd finalize` prunes unused versions. If the health check fails,
-the host passes the previous directory from `commit` to `tgd rollback`: an older directory
-kept for a running process is not the rollback target.
+version reports healthy, `tgd finalize` retires the others. If the health check fails, the host
+runs `tgd revert <new> <previous>` with the previous directory from `commit`: tgd checks that
+`<new>` is still current, only then stops the session and swaps back (a tgd from before `revert`
+rejects the verb, so nothing is stopped). An older directory kept for a running process is not
+the rollback target. Every command that changes the install holds an `flock` on `/vendor`.
 
 An in-place switch restarts the UI and mods, not the session's `tgd`. Its old executable, like
 `tg-usbd` or a mod library still mapped by a child, must stay linked: ext4 refuses to remount
-`/vendor` read-only with an open, unlinked inode. Before removing a version, `tgd` probes each
-file for an exclusive Linux file lease. A busy file or failed check keeps the whole version
-in place. An idle version is renamed away from its published path and checked again before
-deletion. A later commit, finalize or rollback prunes it once free; start and boot never
-remount `/vendor` for cleanup.
+`/vendor` read-only with an open, unlinked inode. Before retiring a version, `tgd` probes each
+file for an exclusive Linux file lease. A busy file or failed check keeps the whole version at
+its published name (a session not yet switched launches from it by absolute path). An idle one
+is renamed to `.retired-<boot id>-<n>-<dir>`, which nothing launches from; its files are deleted
+only by a pruning command in a later boot. Not sooner: an open or exec that resolved a path
+before the rename becomes a reader the lease sees only later (`do_dentry_open` counts it after
+the lookup), with no time bound. So versions replaced since the goggles started take `/vendor`
+space until a restart and the next install, finalize, rollback or uninstall; a commit short of
+space reclaims only those an earlier boot retired (a published version may be a pending rollback
+target) and otherwise asks for a restart. An uninstall leaves this boot's versions retired and
+inert (no `current`, no boot rc). In a RAM install's tmpfs, idle versions are deleted at once:
+an unlinked inode there doesn't keep `/vendor` writable. Start and boot never remount `/vendor`
+for cleanup.
 
 ### USB mode
 
