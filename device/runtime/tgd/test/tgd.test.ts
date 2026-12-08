@@ -38,7 +38,7 @@ const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex")
 interface StageFile { path: string; data: string; mode?: string; label?: string }
 
 /** Write a stage dir and return its device path. */
-function stage(r: Root, opts: { version?: string; rc?: boolean; extra?: string[]; files?: StageFile[]; corrupt?: string; hub?: string; link?: string } = {}) {
+function stage(r: Root, opts: { version?: string; rc?: boolean; extra?: string[]; files?: StageFile[]; corrupt?: string; hub?: string; link?: string; settings?: string } = {}) {
   const st = join(r.dir, "data/vendor/tinkerglass/stage");
   rmSync(st, { recursive: true, force: true });
   const files: StageFile[] = opts.files ?? [
@@ -51,6 +51,7 @@ function stage(r: Root, opts: { version?: string; rc?: boolean; extra?: string[]
   ];
   if (opts.hub !== undefined) files.push({ path: "core/bin/tinkerglass_hub", data: opts.hub, mode: "0755", label: "exec" });
   if (opts.link !== undefined) files.push({ path: "core/bin/tinkerglass_link", data: opts.link, mode: "0755", label: "exec" });
+  if (opts.settings !== undefined) files.push({ path: "settings", data: opts.settings });
   const lines = ["tinkerglass-index 1", `version ${opts.version ?? "0.1.0"}`];
   lines.push(`id ${sha(files.map((f) => f.path + f.data).join()).slice(0, 8)}`, "sdk 1");
   for (const f of files) {
@@ -866,6 +867,23 @@ describe("start", () => {
     assert.deepEqual(requests().map((f) => readFileSync(join(run, "menu", f), "utf8")).sort(),
       ["host.0\n", "pcdisplay.0\n", "stream.0\n"], "each its own request; the other writer's untouched");
     assert.match(read(r, "data/vendor/tinkerglass/log/tinkerglass.log"), /ignoring an invalid app to start/);
+    assert.equal(tgd(r, "stop").ok, true);
+  });
+
+  test("a session start drops declared status files without a writer, and nothing else in run/", async () => {
+    const r = makeRoot();
+    const home = (id: string, file: string) => `mod\t${id}\nhome\t${id}\t10\t\t${file}\tLabel\t\t\t\n`;
+    tgd(r, "commit", stage(r, { settings: home("demo", "status") + home("core.display", "shown") + home("cast", "bridge.pid") }));
+    const run = join(r.dir, "data/vendor/tinkerglass/run");
+    for (const d of ["demo", "display", "cast"]) mkdirSync(join(run, d), { recursive: true });
+    writeFileSync(join(run, "demo/status"), "value=Streaming\n");          // from before a reboot
+    writeFileSync(join(run, "demo/other"), "value=x\n");
+    writeFileSync(join(run, "display/shown"), `pid=${process.pid}\nvalue=On\n`);
+    writeFileSync(join(run, "cast/bridge.pid"), `${process.pid}\n`);
+    assert.equal(tgd(r, "start", "--detach").ok, true);
+    await until(() => read(r, "ui.log").includes("start"));
+    assert.deepEqual(["demo/status", "demo/other", "display/shown", "cast/bridge.pid"].map((f) => existsSync(join(run, f))),
+      [false, true, true, true]);
     assert.equal(tgd(r, "stop").ok, true);
   });
 

@@ -24,6 +24,7 @@
 
 #include "tgd.h"
 #include "tg_request.h"
+#include "tg_status.h"
 #include "boot.h"
 
 /* Host test builds may shorten the timers; device builds use the contract. */
@@ -116,6 +117,29 @@ static void hand_after(after_t *a, const char *mode) {
     a->n = 0;
 }
 
+/* A declared status file without a pid counts until it is removed (docs/mods.md), and run/ is on
+ * flash: one from an earlier session would show a reading nothing running wrote. One with a pid
+ * expires by itself, and may belong to a writer that outlived the session. */
+static void clear_declared_status(void) {
+    static char text[65536];
+    char p[TGC_PATH_MAX], rel[TGC_PATH_MAX], buf[1024];
+    tgc_join(p, sizeof p, TG_PATH_CURRENT, TG_FILE_SETTINGS);
+    if (tg_status_read(p, text, sizeof text) < 0) return;
+    char *save = NULL;
+    for (char *line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        char *cols[5];
+        int k = 0;
+        do cols[k++] = strsep(&line, "\t"); while (line && k < 5);
+        if (k < 5 || strcmp(cols[0], "home") || !*cols[4]) continue;
+        snprintf(rel, sizeof rel, "%s/%s", strncmp(cols[1], "core.", 5) ? cols[1] : cols[1] + 5, cols[4]);
+        runf(p, sizeof p, rel);
+        tg_status s;
+        if (tg_status_read(p, buf, sizeof buf) < 0) continue;
+        tg_status_parse(buf, &s);
+        if (!s.pid && strtol(buf, NULL, 10) <= 0) unlink(p);    /* a plain pid file names its writer too */
+    }
+}
+
 static void clear_run(void) {
     static const char *files[] = { TG_FILE_HEALTH, TG_FILE_BREADCRUMB, TG_FILE_CRASH, TG_FILE_SESSION,
                                    TG_FILE_RESTART_REQ, TG_FILE_RELOAD_REQ, TG_FILE_POWER_REQ, TG_FILE_GUI_HIDE,
@@ -127,6 +151,7 @@ static void clear_run(void) {
     }
     after_t stale = {0};
     take_after(&stale, "start");    /* handed on to a session that ended before its reload */
+    clear_declared_status();
 }
 
 static void clear_child_files(void) {
