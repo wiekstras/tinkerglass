@@ -315,8 +315,7 @@ async function requestSwitch(dev: Device, log: (s: string) => void): Promise<boo
   return false;
 }
 
-/** `left`: versions that stay on /vendor without current or boot start until a later boot's tgd
- *  retires or deletes them; null when unknown (nothing to ask, or a tgd that doesn't say). */
+/** `left` counts retained entries, including names tgd never deletes. Null means unknown. */
 export async function uninstall(dev: Device, purge: boolean, log: (s: string) => void): Promise<{ left: number | null }> {
   requirePermissive(dev);
   const s = await status(dev);
@@ -330,7 +329,7 @@ export async function uninstall(dev: Device, purge: boolean, log: (s: string) =>
   const r = await tgdOk(dev, `uninstall${purge ? " --purge" : ""}`);
   const left = typeof r.left === "number" ? r.left : null;
   log(`removed${r.ram ? " (including the RAM try)" : ""}; the stock UI is running`);
-  if (left) log(`${left} version(s) stay on /vendor without current or boot start; an install after a restart deletes them`);
+  if (left) log(`${left} version(s) stay on /vendor without current or boot start; only recognized, retired entries can be deleted after a restart`);
   return { left };
 }
 

@@ -91,7 +91,8 @@ static int save_receipt(int slot, const char *id, const char *dir, const char *p
     PJ(p, TG_PATH_STATE, receipt_files[slot]);
     P(parent, TG_PATH_STATE);
     snprintf(line, sizeof line, "%s %s %s %s\n", g_ram ? "ram" : "vendor", id, dir, previous[0] ? previous : "-");
-    return tgc_write_str(p, line) < 0 ? -1 : tgc_fsync_dir(parent);
+    if (tgc_write_str(p, line) < 0) return -1;
+    return tgc_fsync_dir(parent) < 0 ? 1 : 0;
 }
 
 static int new_install_id(int slot, char id[33], const char *dir, const char *previous) {
@@ -258,13 +259,13 @@ static int write_version(const idx_t *x, const char *stage, const char *dst, con
     return tgc_fsync_dir(dst);
 }
 
-/* The boot rc: fixed bytes, the same for every version, at a path that does not
- * move (init reads it through ctl.loadrc). Written before `current` is swapped
- * so a failure leaves the previous version and its rc in place. */
-static int install_rc(const char *src) {
-    char root[TGC_PATH_MAX], rc[TGC_PATH_MAX], tmp[TGC_PATH_MAX];
-    tgc_path(root, sizeof root, TG_PATH_VENDOR_ROOT);
+static int prepare_rc(const char *src) {
+    char rc[TGC_PATH_MAX], tmp[TGC_PATH_MAX];
     tgc_path(rc, sizeof rc, TG_PATH_BOOT_RC);
+    struct stat st;
+    if (lstat(rc, &st) == 0) { if (!S_ISREG(st.st_mode)) return -1; }
+    else if (errno != ENOENT) return -1;
+    if (!src) return 0;
     char want[4096], have[4096];
     long wl = tgc_read(src, want, sizeof want);
     if (wl <= 0) return -1;
@@ -272,10 +273,7 @@ static int install_rc(const char *src) {
     snprintf(tmp, sizeof tmp, "%s.new", rc);
     unlink(tmp);
     if (tgc_copy_file(src, tmp, 0644) < 0 || plat_set_label(tmp, TG_LABEL_FILE) < 0) { unlink(tmp); return -1; }
-    if (rename(tmp, rc) < 0) { unlink(tmp); return -1; }
-    tgc_fsync_dir(root);
-    tgc_log('I', "tgd", "installed %s", TG_PATH_BOOT_RC);
-    return 0;
+    return 1;
 }
 
 static int remove_rc(void) {
@@ -295,9 +293,13 @@ static int swap_current(const char *dirname) {
     tgc_path(root, sizeof root, TG_PATH_VENDOR_ROOT);
     snprintf(tmp, sizeof tmp, "%s/.current.new", root);
     tgc_path(cur, sizeof cur, TG_PATH_CURRENT);
-    unlink(tmp);
-    if (symlink(dirname, tmp) < 0) return -1;      /* relative target */
-    if (rename(tmp, cur) < 0) { unlink(tmp); return -1; }
+    if (!dirname[0]) {
+        if (unlink(cur) < 0) return -1;
+    } else {
+        unlink(tmp);
+        if (symlink(dirname, tmp) < 0) return -1;
+        if (rename(tmp, cur) < 0) { unlink(tmp); return -1; }
+    }
     if (tgc_fsync_dir(root) == 0) return 0;
     tgc_log('E', "tgd", "cannot sync %s: %s", root, strerror(errno));
     return 1;
@@ -446,13 +448,13 @@ int cmd_commit(const char *stage_arg, int ram) {
             return tgd_fail("%s", err);
         }
         if (vendor_free() < need && check_root() == 0) {
-            /* while a version is current, the others may be a pending rollback target */
-            char cur[96];
+            char cur[96], rollback[96] = "";
             if (tgd_current_dir(cur, sizeof cur) < 0) {
                 idx_free(&x);
                 return tgd_fail("cannot read %s: %s", TG_PATH_CURRENT, strerror(errno));
             }
-            if (vendor_rw() == 0) prune_versions(NULL, NULL, cur[0] ? 0 : PRUNE_RETIRE, &waiting);
+            int known = !cur[0] || read_receipt(cur, NULL, rollback);
+            if (vendor_rw() == 0) prune_versions(cur, rollback, known ? PRUNE_RETIRE : 0, &waiting);
             if (vendor_ro() < 0) { idx_free(&x); return tgd_fail("/vendor is NOT read-only"); }
         }
         if (vendor_free() < need) {
@@ -496,18 +498,25 @@ int cmd_commit(const char *stage_arg, int ram) {
         }
         tgc_fsync_dir(root);
     }
-    /* the boot rc is inert until `tgd arm` plants the trigger; a RAM install
-     * must not leave one behind, its /vendor tree disappears on reboot */
-    if (!fail && !ram && x.rc[0]) {
+    int rc_ready = 0;
+    if (!fail && !ram) {
         char rcsrc[TGC_PATH_MAX];
         snprintf(rcsrc, sizeof rcsrc, "%s/%s", dst, x.rc);
-        if (install_rc(rcsrc) < 0) { fail = 1; what = "install boot rc"; }
-    } else if (!fail && !ram && remove_rc() < 0) {
-        fail = 1; what = "remove boot rc";
+        rc_ready = prepare_rc(has_rc ? rcsrc : NULL);
+        if (rc_ready < 0) { fail = 1; what = "prepare boot rc"; }
     }
-    char id[33];
-    if (!fail && new_install_id(slot, id, dirname, prev) < 0) { fail = 1; what = "record install ID"; }
+    char id[33] = "";
+    int receipt = fail ? -1 : new_install_id(slot, id, dirname, prev);
+    if (!fail && receipt != 0) { fail = 1; what = receipt > 0 ? "receipt directory not synced" : "record install ID"; }
     int sw = fail ? -1 : identical ? 0 : swap_current(dirname);
+    char rc[TGC_PATH_MAX], rc_tmp[TGC_PATH_MAX];
+    P(rc, TG_PATH_BOOT_RC);
+    snprintf(rc_tmp, sizeof rc_tmp, "%s.new", rc);
+    if (sw >= 0 && !ram && (rc_ready ? rename(rc_tmp, rc) : !has_rc ? remove_rc() : 0) < 0) {
+        fail = 1;
+        what = identical || swap_current(prev) == 0 ? "publish boot rc; current unchanged" : "publish boot rc; could not restore current";
+    }
+    if (rc_ready > 0) unlink(rc_tmp);
     if (!fail && sw) { fail = 1; what = sw > 0 ? "sync current (it is swapped)" : "swap current"; }
     /* the new version is current: a cleanup error is logged, it does not fail the commit */
     if (!fail) {
@@ -524,14 +533,21 @@ int cmd_commit(const char *stage_arg, int ram) {
         strncat(b, "\n", sizeof b - strlen(b) - 1);
         tgc_join(p, sizeof p, TG_PATH_STATE, TG_FILE_BUILD);
         tgc_write_str(p, b);
-        if (!ram && !has_rc) {   /* no boot rc installed → nothing can be armed */
-            tgc_join(p, sizeof p, TG_PATH_STATE, TG_FILE_ARMED);
-            unlink(p);
-            boot_trigger_remove();
-        }
+        if (!ram && !has_rc && tgd_arm(0, err, sizeof err) < 0) { fail = 1; what = err; }
         tgc_rm_rf(stage);
     }
     idx_free(&x);
+    char published[96];
+    if ((fail || ro_fail) && receipt >= 0 && (identical || sw >= 0) &&
+        tgd_current_dir(published, sizeof published) == 0 && !strcmp(published, dirname)) {
+        char msg[420];
+        snprintf(msg, sizeof msg, "receipt %s published for %s (previous: %s), but %s%s", id, dirname,
+                 prev[0] ? prev : "none", fail ? what : "read-only remount failed", ro_fail ? "; /vendor is NOT read-only" : "");
+        printf("{\"ok\":false,\"error\":"); tgc_json_str(stdout, msg);
+        printf(",\"install_id\":\"%s\",\"dir\":\"%s\",\"previous\":", id, dirname);
+        tgc_json_str(stdout, prev[0] ? prev : NULL); puts("}");
+        return 1;
+    }
     if (fail) return tgd_fail("commit failed: %s%s", what, ro_fail ? "; /vendor is NOT read-only" : "");
     if (ro_fail) return tgd_fail("installed, but /vendor is NOT read-only");
     printf("{\"ok\":true,\"dir\":\"%s\",\"install_id\":\"%s\",\"previous\":", dirname, id);
@@ -553,7 +569,7 @@ int cmd_finalize(const char *expect, const char *id, int arm) {
     int slot = read_receipt(cur, id, NULL);
     if (id && !slot) return tgd_fail("a later install replaced it, or the install ID is missing");
     if (expect && !tgd_session_healthy(cur)) return tgd_fail("no healthy session running %s", cur);
-    if (id && save_receipt(slot, id, cur, "") < 0) return tgd_fail("cannot mark the version healthy");
+    if (id && save_receipt(slot, id, cur, "") != 0) return tgd_fail("cannot mark the version healthy");
     if (!id && discard_receipt(slot) < 0) return tgd_fail("cannot clear the pending install");
     if (vendor_rw() < 0) { vendor_ro(); return tgd_fail("cannot remount /vendor read-write"); }
     int clean = prune_versions(cur, NULL, PRUNE_RETIRE, NULL) == 0;
@@ -604,6 +620,17 @@ int cmd_rollback(const char *from, const char *id, const char *to) {
     }
     closedir(d);
     if (n != 1) return tgd_fail(n ? "more than one other version" : "no previous version to roll back to");
+    char path[TGC_PATH_MAX], indexed[96], why[200];
+    struct stat st;
+    snprintf(path, sizeof path, "%s/%s", root, other);
+    if (lstat(path, &st) < 0 || !S_ISDIR(st.st_mode)) return tgd_fail("rollback target is not a directory");
+    snprintf(path, sizeof path, "%s/%s/%s", root, other, TG_FILE_INDEX);
+    idx_t x;
+    if (lstat(path, &st) < 0 || !S_ISREG(st.st_mode) || idx_load(&x, path, why, sizeof why) < 0)
+        return tgd_fail("invalid index for rollback target %s", other);
+    idx_dirname(&x, indexed, sizeof indexed);
+    idx_free(&x);
+    if (strcmp(indexed, other)) return tgd_fail("index does not match rollback target %s", other);
     if (from && tgd_stop_to_stock() < 0) return tgd_fail("session did not stop");
     if (discard_receipt(read_receipt(other, NULL, NULL)) < 0) return tgd_fail("cannot invalidate the restored version's old receipt");
     if (vendor_rw() < 0) { vendor_ro(); return rollback_result(0, cur, "cannot remount /vendor read-write"); }
@@ -663,7 +690,7 @@ int cmd_uninstall(int purge) {
         if (remove_rc() < 0) fail = 1;
         if (rm_vendor_tree(root, &left) < 0) fail = 1;
         ro_fail = vendor_ro() < 0;
-        if (left) tgc_log('I', "tgd", "%d versions left on /vendor, retired: tgd deletes them in a later boot", left);
+        if (left) tgc_log('I', "tgd", "%d version entries retained on /vendor", left);
     }
 
     /* user config and data stay unless purged; state, run and stage go */

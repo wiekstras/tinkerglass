@@ -159,6 +159,59 @@ function memWord(r: Root, at: number): number {
 // ---- install transaction -------------------------------------------------------
 
 describe("commit", () => {
+  test("low space retires an idle non-target after the running install settled", async () => {
+    const r = makeRoot(), pad = { binaries: { menu: Buffer.alloc(200_000) } };
+    const small = withEnv(r, { TG_TEST_VENDOR_BYTES: String(4 * 1024 * 1024 + 500_000) });
+    const a = tgd(small, "commit", stage(r, pad)), fd = openSync(join(r.dir, "vendor/tinkerglass", String(a.dir), "index"), "r");
+    try {
+      const b = tgd(small, "commit", stage(r, { version: "0.2.0", ...pad }));
+      await withHealthy(r, () => assert.equal(tgd(r, "settle", String(b.dir), String(b.install_id), "disarm").ok, true));
+    } finally { closeSync(fd); }
+    const full = tgd(small, "commit", stage(r, { version: "0.3.0", ...pad }));
+    assert.match(String(full.error), /restart/);
+    assert.ok(retired(r, a.dir));
+    assert.equal(tgd(rebooted(small), "commit", stage(r, { version: "0.3.0", ...pad })).ok, true);
+  });
+
+  for (const fault of ["receipt", "swap"]) test(`a failed ${fault} does not remove the current armed boot rc`, () => {
+    const r = makeRoot();
+    installArmed(r);
+    const rc = read(r, "vendor/tinkerglass/boot.rc"), cur = tgd(r, "status").dir;
+    mkdirSync(join(r.dir, fault === "receipt" ? "data/vendor/tinkerglass/state/install_id.next" : "vendor/tinkerglass/.current.new"));
+    const res = tgd(r, "commit", stage(r, { version: "0.2.0", rc: false }));
+    assert.equal(res.ok, false);
+    assert.equal(tgd(r, "status").dir, cur);
+    assert.equal(read(r, "vendor/tinkerglass/boot.rc"), rc);
+    assert.equal(triggerPresent(r), true);
+  });
+
+  test("an identical retry reports its published receipt when the directory sync fails", () => {
+    const r = makeRoot(), a = tgd(r, "commit", stage(r));
+    const first = tgd(r, "commit", stage(r, { version: "0.2.0" }));
+    const retry = tgd(withEnv(r, { TG_TEST_FSYNC_FAIL: "1" }), "commit", stage(r, { version: "0.2.0" }));
+    assert.equal(retry.ok, false);
+    assert.equal(retry.install_id, installId(r));
+    assert.notEqual(retry.install_id, first.install_id);
+    assert.equal(retry.previous, a.dir);
+    assert.match(String(retry.error), /published.*not synced/);
+    assert.equal(tgd(r, "revert", String(first.dir), String(retry.install_id), String(a.dir)).current, a.dir);
+  });
+
+  test("revert refuses a missing or mismatched target index before stopping the healthy session", async () => {
+    const r = makeRoot(), a = tgd(r, "commit", stage(r));
+    const b = tgd(r, "commit", stage(r, { version: "0.2.0" }));
+    const target = join(r.dir, "vendor/tinkerglass", String(a.dir), "index");
+    await withHealthy(r, () => {
+      const before = read(r, "data/vendor/tinkerglass/run/session");
+      for (const corrupt of [() => unlinkSync(target), () => writeFileSync(target, read(r, `vendor/tinkerglass/${b.dir}/index`))]) {
+        corrupt();
+        assert.equal(tgd(r, "revert", String(b.dir), String(b.install_id), String(a.dir)).ok, false);
+        assert.equal(tgd(r, "status").dir, b.dir);
+        assert.equal(read(r, "data/vendor/tinkerglass/run/session"), before);
+      }
+    });
+  });
+
   for (const op of ["replacement commit", "guarded revert"]) test(`a failed ${op} before the swap keeps the current rollback receipt`, () => {
     const r = makeRoot(), a = tgd(r, "commit", stage(r)), b = tgd(r, "commit", stage(r, { version: "0.2.0" }));
     const block = join(r.dir, "vendor/tinkerglass/.current.new");
@@ -624,6 +677,18 @@ describe("commit", () => {
     tgd(r, "commit", stage(r, { version: "0.2.0", rc: false }));
     assert.ok(!existsSync(join(r.dir, "vendor/tinkerglass/boot.rc")));
     assert.equal(tgd(r, "status").armed, false);
+    assert.equal(triggerPresent(r), false);
+  });
+
+  test("a no-rc commit cannot report success if the armed marker stays", () => {
+    const r = makeRoot();
+    installArmed(r);
+    const marker = join(r.dir, "data/vendor/tinkerglass/state/armed");
+    unlinkSync(marker); mkdirSync(marker);
+    const res = tgd(r, "commit", stage(r, { version: "0.2.0", rc: false }));
+    assert.equal(res.ok, false);
+    assert.match(String(res.error), /armed marker/);
+    assert.equal(res.install_id, installId(r));
     assert.equal(triggerPresent(r), false);
   });
 
