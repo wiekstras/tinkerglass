@@ -358,9 +358,11 @@ settings app `core.settings` (More → Tinkerglass, the only entry tinkerglass a
 console with a rail of five categories: Home (read-only status: cards, a row per mod that
 declares one, devices and viewers, recent errors: [mods.md](mods.md#home)), Apps (the mods' menu
 entries by their `kind`), Settings (a page per mod), Logs (tinkerglass.log and the logs mods
-declare, in Atkinson Hyperlegible Mono with INF/WRN/ERR badges, warnings and errors by default) and
-System (reboot, stop, off: buttons that ask first). It opens on the rail at the last category.
-Up/Down stop at the ends. Right or OK enters a category; Left or Back returns to the rail; Back
+declare, in Atkinson Hyperlegible Mono with INF/WRN/ERR badges, warnings and errors by default;
+three dropdowns pick the log, the level and the mod, Left/Right move between them and OK on a line
+shows it in full) and System (reboot, stop until reboot, off permanently: buttons that ask first).
+It opens on the rail at the last category. Up/Down stop at the ends. Right or OK enters a category
+that has a row to select (Home without errors has none); Left or Back returns to the rail; Back
 on the rail closes. In a mod's editor Left/Right adjust a field and Back returns to Settings.
 The rail's LIVE footer shows the mods that declare a `footer`. The host writes the
 settings schema into the installed version (`settings`). A setting marked `"live"` in `mod.json`

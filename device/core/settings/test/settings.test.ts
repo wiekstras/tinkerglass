@@ -357,7 +357,7 @@ const runDir = (r: string, id: string) => {
 const status = (r: string, id: string, ...lines: string[]) => writeFileSync(join(runDir(r, id), "status"), lines.join("\n") + "\n");
 
 // what each frame said (TG_UI_TEXT, device/lib/ui/draw.c)
-const K = { SUBMENU: 0, TOGGLE: 1, HEADER: 5, HERO: 7, LIVE: 8, ROW: 9, ALERT: 10, NOTE: 11, SEGMENT: 12, FILTER: 13, BAR: 14, LOG: 15 } as const;
+const K = { SUBMENU: 0, TOGGLE: 1, HEADER: 5, HERO: 7, LIVE: 8, ROW: 9, ALERT: 10, NOTE: 11, FILTER: 12, BAR: 13, LOG: 14 } as const;
 interface Item { kind: number; label: string; value: string; detail: string; tag: string; dot: string; level: number; sel: boolean }
 interface Screen { title: string; note: string; content: boolean; live: { label: string; value: string; dot: string }[]; items: Item[] }
 function screens(r: string, keys: string, remember = false): Screen[] {
@@ -434,9 +434,8 @@ test("a mod gets a row, a card, a footer line, devices and a Logs source only by
   assert.deepEqual(s.live[0], { label: "Radar", value: "3 seen", dot: DOT.BLUE });
   assert.deepEqual(of(s, K.ROW).map((i) => [i.label, i.value]), [["10.0.0.7", "mavic"]]);
   assert.deepEqual(of(s, K.ALERT).map((i) => i.label), ["cannot reach the receiver"], "its log feeds RECENT ERRORS");
-  const logs = last(r, "DOWN,DOWN,DOWN,OK,RIGHT,DOWN,DOWN,OK,UP,OK");
-  assert.deepEqual(of(logs, K.SEGMENT).map((i) => [i.label, i.value]), [["Tinkerglass", "0"], ["Radar", "1"], ["Bridge", "0"]]);
-  assert.deepEqual(of(logs, K.FILTER).map((i) => i.label), ["All levels"]);
+  const logs = last(r, "DOWN,DOWN,DOWN,OK,OK,DOWN,OK,RIGHT,OK,UP,OK");
+  assert.deepEqual(of(logs, K.FILTER).map((i) => i.label), ["Radar", "All levels"], "the source list holds All logs, Radar, Bridge");
   assert.deepEqual(of(logs, K.LOG).map((i) => [i.label, i.value]), [["sweep done", ""], ["cannot reach the receiver", ""]],
     "newest first, its number prefix dropped");
 });
@@ -635,7 +634,7 @@ test("Logs: warnings and errors by default, each level in its own colour", () =>
   const r = withMenu();
   writeFileSync(join(r, "data/vendor/tinkerglass/log/tinkerglass.log"), APP_LOG);
   const s = last(r, LOGS);
-  assert.deepEqual(of(s, K.FILTER).map((i) => i.label), ["Warnings + errors", "All mods"]);
+  assert.deepEqual(of(s, K.FILTER).map((i) => i.label), ["All logs", "Warnings + errors", "All mods"]);
   assert.deepEqual(of(s, K.LOG).filter((i) => i.value.startsWith("05:30")).map((i) => i.label), ["menu: third line", "stream: second line"]);
   const dir = mkdtempSync(join(TMP, "frames-"));
   run(r, `${LOGS},BACK,BACK`, join(dir, "logs-%02d.ppm"));
@@ -649,23 +648,63 @@ test("Logs filters: level steps, the mod filter lists the components, sources sw
   const r = withMenu();
   writeFileSync(join(r, "data/vendor/tinkerglass/log/tinkerglass.log"), APP_LOG);
   writeFileSync(join(runDir(r, "stream"), "bridge.log"), "1700000000 listening on 47800\n");
-  const all = last(r, `${LOGS},DOWN,DOWN,OK,UP,OK`);
-  assert.deepEqual(of(all, K.SEGMENT).map((i) => i.label), ["Tinkerglass", "Bridge"]);
-  assert.deepEqual(of(all, K.FILTER).map((i) => i.label), ["All levels", "All mods"]);
+  const all = last(r, `${LOGS},RIGHT,OK,UP,OK`);
+  assert.deepEqual(of(all, K.FILTER).map((i) => i.label), ["All logs", "All levels", "All mods"]);
   assert.deepEqual(of(all, K.LOG).filter((i) => i.value.startsWith("05:30")).map((i) => [i.label, i.value]),
     [["menu: third line", "05:30:02"], ["stream: second line", "05:30:01"], ["stream: first line", "05:30:00"]], "newest first");
-  assert.deepEqual(of(last(r, `${LOGS},DOWN,DOWN,RIGHT`), K.LOG).map((i) => i.label), ["menu: third line"], "Errors only");
-  // the mod chip: Right picks the first component seen, stream; its lines lose the prefix
-  const mod = last(r, `${LOGS},DOWN,DOWN,DOWN,RIGHT`);
-  assert.equal(of(mod, K.FILTER)[1].label, "stream");
+  assert.deepEqual(of(last(r, `${LOGS},RIGHT,OK,DOWN,OK`), K.LOG).map((i) => i.label), ["menu: third line"], "Errors only");
+  // the mod dropdown lists the components seen, stream first; its lines lose the prefix
+  const mod = last(r, `${LOGS},RIGHT,RIGHT,OK,DOWN,OK`);
+  assert.equal(of(mod, K.FILTER)[2].label, "stream");
   assert.deepEqual(of(mod, K.LOG).map((i) => i.label), ["second line"]);
-  // Right on the source pill: the mod's own log, its number prefix dropped, no mod filter
-  const own = last(r, `${LOGS},RIGHT,DOWN,OK,UP,OK`);
-  assert.deepEqual(of(own, K.SEGMENT).map((i) => i.value), ["0", "1"]);
-  assert.deepEqual(of(own, K.FILTER).map((i) => i.label), ["All levels"]);
+  // the source dropdown: All logs, then each mod's own log, its number prefix dropped, no mod filter
+  const own = last(r, `${LOGS},OK,DOWN,OK,RIGHT,OK,UP,OK`);
+  assert.deepEqual(of(own, K.FILTER).map((i) => i.label), ["Bridge", "All levels"]);
   assert.deepEqual(of(own, K.LOG).map((i) => i.label), ["listening on 47800"]);
-  const away = last(r, `${LOGS},DOWN,DOWN,LEFT,DOWN`);
-  assert.deepEqual([away.title, away.content], ["System", false], "Left on a filter returns to the rail");
+  const away = last(r, `${LOGS},RIGHT,LEFT,LEFT,DOWN`);
+  assert.deepEqual([away.title, away.content], ["System", false], "Left on the first filter returns to the rail");
+});
+
+test("Logs keys: Left and Right walk the filters, Down enters the lines, Up returns to the filter last used", () => {
+  const r = withMenu();
+  writeFileSync(join(r, "data/vendor/tinkerglass/log/tinkerglass.log"), APP_LOG);
+  const filter = (keys: string) => last(r, `${LOGS},${keys}`).items.findIndex((i) => i.sel);
+  assert.equal(filter(""), 0, "the source");
+  assert.equal(filter("RIGHT"), 1, "the level: Right reaches it");
+  assert.equal(filter("RIGHT,RIGHT"), 2, "the mod");
+  assert.equal(filter("RIGHT,RIGHT,RIGHT"), 2, "Right stops at the last");
+  assert.equal(filter("RIGHT,RIGHT,LEFT"), 1);
+  assert.equal(filter("UP"), 0, "Up on a filter stays");
+  const first = filter("DOWN");
+  assert.ok(first > 2, "Down goes to the lines");
+  assert.equal(filter("RIGHT,DOWN,UP"), 1, "Up comes back to the level");
+  assert.equal(filter("RIGHT,RIGHT,DOWN,DOWN,UP,UP"), 2, "from the second line, through the first, to the mod");
+  assert.equal(filter("RIGHT,DOWN,RIGHT"), first, "Right on a line does nothing");
+  rmSync(join(r, "data/vendor/tinkerglass/log/tinkerglass.log"));
+  assert.equal(filter("RIGHT,DOWN"), 1, "no lines: Down stays on the filter");
+});
+
+test("Logs: OK on a line shows it in full, wrapped; OK or Back closes it and the console stays in Logs", () => {
+  const r = withMenu();
+  const message = "alpha beta gamma delta ".repeat(20) + "x".repeat(300);
+  writeFileSync(join(r, "data/vendor/tinkerglass/log/tinkerglass.log"),
+    APP_LOG + `2026-12-06T05:30:09.000Z E menu[9] ${message}\n`);
+  const file = join(mkdtempSync(join(TMP, "text-")), "detail.txt");
+  run(r, `${LOGS},DOWN,OK,OK`, undefined, false, file);
+  const rows = readFileSync(file, "utf8").split("\n");
+  assert.ok(rows.includes("detail\tError  ·  2026-12-06 05:30:09  ·  menu"));
+  const wrapped = rows.filter((l) => l.startsWith("wrap\t")).map((l) => l.slice(5));
+  assert.ok(wrapped.length > 5, "a long line takes several rows");
+  assert.ok(wrapped.every((l) => l.length > 0 && l.length < 80), "each row fits the box");
+  assert.equal(wrapped.join("").replaceAll(" ", ""), message.replaceAll(" ", ""), "nothing is lost, an unbroken run is cut");
+  assert.ok(wrapped.slice(0, 6).every((l) => /^(alpha|beta|gamma|delta)( .*)? (alpha|beta|gamma|delta)$/.test(l)), "it breaks at spaces");
+  const after = last(r, `${LOGS},DOWN,OK,OK,DOWN`);
+  assert.equal(after.items.find((i) => i.sel)?.label, "menu: third line", "the next line, so the first was only shown");
+  assert.ok(last(r, `${LOGS},DOWN,OK,BACK`).content, "Back closes the line, not Logs");
+  const dir = mkdtempSync(join(TMP, "frames-"));
+  run(r, `${LOGS},DOWN,OK,DOWN,DOWN,OK,BACK,BACK`, join(dir, "d-%02d.ppm"));
+  const names = readdirSync(dir).sort();
+  assert.notDeepEqual(readFileSync(join(dir, names[7])), readFileSync(join(dir, names[8])), "Down scrolls a long line");
 });
 
 test("recent errors: the two newest across sources; OK opens Logs at that error", () => {
@@ -679,11 +718,11 @@ test("recent errors: the two newest across sources; OK opens Logs at that error"
     [["settings  ·  newest error", "05:30:05"], ["stream  ·  middle error", "05:30:04"]]);
   const jump = last(r, "RIGHT,OK");
   assert.equal(jump.title, "Logs");
-  assert.equal(of(jump, K.FILTER)[0].label, "Warnings + errors", "the jump keeps the level");
+  assert.equal(of(jump, K.FILTER)[1].label, "Warnings + errors", "the jump keeps the level");
   assert.deepEqual(of(jump, K.LOG).map((i) => i.label), ["settings: newest error", "menu: first error"]);
   assert.equal(jump.items.find((i) => i.sel)?.label, "settings: newest error");
   const second = last(r, "RIGHT,DOWN,OK");
-  assert.deepEqual(of(second, K.SEGMENT).map((i) => i.value), ["0", "1"], "the mod's error opens its source");
+  assert.equal(of(second, K.FILTER)[0].label, "Bridge", "the mod's error opens its source");
   assert.equal(second.items.find((i) => i.sel)?.label, "stream: middle error");
 });
 
@@ -728,10 +767,9 @@ test("unchanged tails are cached; appends keep the selected line and rotation cl
     return (await lines.next()).value;
   }
   try {
-    assert.equal(await step("poll"), "1\t*\tTinkerglass");
-    assert.equal(await step("poll"), "0\t*\tTinkerglass");
-    await step("down"); await step("down");
-    assert.equal(await step("right"), "0\tstream\tstream");
+    assert.equal(await step("poll"), "1\t*\tAll logs");
+    assert.equal(await step("poll"), "0\t*\tAll logs");
+    assert.equal(await step("mod"), "0\tstream\tAll logs");
     assert.equal(await step("down"), "0\tstream\tsecond line");
     writeFileSync(path, APP_LOG + "2026-12-07T00:00:00.000Z W stream[12] newer warning\n");
     const T = new Date("2026-12-07T00:00:00Z");

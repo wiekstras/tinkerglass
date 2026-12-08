@@ -668,10 +668,15 @@ static void filter_lines(void) {
     g_view_dirty = 0;
 }
 
+/* Source 0 is the log every component writes to; the others are a mod's own files. */
+static const char *source_name(int i) { return i ? g_sources[i].label : "All logs"; }
+
+/* the filter pills above the lines: source, level and, on the shared log, the mod */
+static int log_pills(void) { return g_src == 0 ? 3 : 2; }
+
 static void build_logs(frame_t *f) {
     if (g_view_dirty) filter_lines();
-    for (int i = 0; i < g_nsources; i++)
-        add(f, (tg_ui_item){ .label = g_sources[i].label, .kind = TG_ITEM_SEGMENT, .value = i == g_src ? "1" : "0" });
+    add(f, (tg_ui_item){ .label = source_name(g_src), .kind = TG_ITEM_FILTER });
     add(f, (tg_ui_item){ .label = LEVEL_NAMES[g_lvl], .kind = TG_ITEM_FILTER });
     if (g_src == 0) add(f, (tg_ui_item){ .label = *g_filter ? g_filter : "All mods", .kind = TG_ITEM_FILTER });
     f->first_line = f->n;
@@ -695,7 +700,7 @@ static void build_tabs(tg_ui_tab *tabs) {
 #define MAX_AFTER 8
 
 typedef struct {
-    int tab, content, sel[NTABS], page, field;
+    int tab, content, sel[NTABS], page, field, pill;   /* pill: the Logs filter the lines' Up returns to */
     line_id anchor[NTABS];
     int reload, ready, action, failed, nafter;   /* ready: the reload and its apps are prepared */
     const char *note;
@@ -883,26 +888,55 @@ static int page_key(tg_ui *ui, console_t *c, int key) {
     return 0;
 }
 
-static int logs_key(tg_ui *ui, console_t *c, int key, int row) {
-    if (row < g_nsources) {
-        g_src = key == TG_UI_RIGHT ? (g_src + 1) % g_nsources : row;
-        c->sel[TAB_LOGS] = g_src;
+static int logs_key(tg_ui *ui, int row) {
+    if (row == 0) {
+        const char *opts[TG_HOME_SOURCES];
+        for (int i = 0; i < g_nsources; i++) opts[i] = source_name(i);
+        int to = tg_ui_dropdown(ui, "Log", opts, g_nsources, g_src);
+        if (to < 0) return to == -2;
+        g_src = to;
         g_filter[0] = 0;
-    } else if (row == g_nsources) {
-        int to = key == TG_UI_RIGHT ? (g_lvl + 1) % 3 : tg_ui_dropdown(ui, "Level", LEVEL_NAMES, 3, g_lvl);
+    } else if (row == 1) {
+        int to = tg_ui_dropdown(ui, "Level", LEVEL_NAMES, 3, g_lvl);
         if (to < 0) return to == -2;
         g_lvl = to;
-    } else if (g_src == 0 && row == g_nsources + 1) {
+    } else if (g_src == 0 && row == 2) {
         const char *opts[MAX_COMPONENTS + 1] = { "All mods" };
         for (int i = 0; i < g_ncomp; i++) opts[i + 1] = g_comp[i];
         int cur = component_index(g_filter);
-        int to = key == TG_UI_RIGHT ? (cur + 1) % (g_ncomp + 1) : tg_ui_dropdown(ui, "Mod", opts, g_ncomp + 1, cur);
+        int to = tg_ui_dropdown(ui, "Mod", opts, g_ncomp + 1, cur);
         if (to < 0) return to == -2;
         strcpy(g_filter, to ? opts[to] : "");
     } else return 0;
     g_view_dirty = 1;
     g_jump.ino = 0;
     return 0;
+}
+
+/* One line in full, with what the row shows of it in the title. */
+static int log_detail(tg_ui *ui, const frame_t *f, int row) {
+    int i = row - f->first_line;
+    if (i < 0 || i >= g_nlog) return 0;
+    const log_line *l = &g_log[i];
+    char title[128];
+    int n = snprintf(title, sizeof title, "%s", l->level == 2 ? "Error" : l->level == 1 ? "Warning" : "Info");
+    if (*l->stamp) n += snprintf(title + n, sizeof title - (size_t)n, "  ·  %.10s %.8s", l->stamp, l->stamp + 11);
+    if (*l->comp) snprintf(title + n, sizeof title - (size_t)n, "  ·  %s", l->comp);
+    return tg_ui_detail(ui, title, l->msg, l->level) < 0;
+}
+
+/* The filter pills lie in a row: Left and Right walk it (Left on the first returns to the rail),
+ * Down goes to the lines, and Up from the lines comes back to the pill last used. */
+static int pills_key(console_t *c, const frame_t *f, int key) {
+    int *sel = &c->sel[TAB_LOGS], n = log_pills();
+    if (key == TG_UI_LEFT && *sel == 0) { c->content = 0; return 1; }
+    if (key == TG_UI_LEFT) *sel -= 1;
+    else if (key == TG_UI_RIGHT && *sel + 1 < n) *sel += 1;
+    else if (key == TG_UI_DOWN) {
+        int to = tg_ui_move(f->it, f->n, n - 1, 1);
+        if (to >= n) { c->pill = *sel; *sel = to; }
+    } else if (key != TG_UI_UP && key != TG_UI_RIGHT) return 0;
+    return 1;
 }
 
 static int system_key(tg_ui *ui, console_t *c, int i) {
@@ -933,15 +967,20 @@ static int handle_key(tg_ui *ui, console_t *c, const frame_t *f, int key) {
         return key == TG_UI_BACK;
     }
     int *sel = selection(c);
+    int on_lines = c->tab == TAB_LOGS && c->page < 0;
+    if (on_lines && *sel < log_pills() && pills_key(c, f, key)) { anchor_selection(c, f); return 0; }
     if (key == TG_UI_UP || key == TG_UI_DOWN) {
+        int was = *sel;
         *sel = tg_ui_move(f->it, f->n, *sel, key == TG_UI_UP ? -1 : 1);
+        if (on_lines && *sel < log_pills() && was >= log_pills()) *sel = c->pill < log_pills() ? c->pill : 0;
         anchor_selection(c, f);
         return 0;
     }
     if (c->page >= 0) return page_key(ui, c, key);
     if (key == TG_UI_LEFT || key == TG_UI_BACK) { c->content = 0; return 0; }
     if (*sel < 0 || (key != TG_UI_OK && key != TG_UI_RIGHT)) return 0;
-    if (c->tab == TAB_LOGS) return logs_key(ui, c, key, *sel);
+    if (c->tab == TAB_LOGS && key != TG_UI_OK) return 0;
+    if (c->tab == TAB_LOGS) return *sel < log_pills() ? logs_key(ui, *sel) : log_detail(ui, f, *sel);
     if (c->tab == TAB_APPS) return app_key(c, &g_apps[*sel], key);
     if (key != TG_UI_OK) return 0;
     switch (c->tab) {

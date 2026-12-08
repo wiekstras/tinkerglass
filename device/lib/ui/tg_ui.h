@@ -80,8 +80,7 @@ enum tg_ui_item_kind {
     TG_ITEM_ROW,          /* a slim reading: icon, label, value, tag; not selectable */
     TG_ITEM_ALERT,        /* a slim selectable line: level chip, text, time, an open chevron */
     TG_ITEM_NOTE,         /* a slim non-selectable line of text */
-    TG_ITEM_SEGMENT,      /* a pill in the pane's filter strip; value "1" when it is the one in use */
-    TG_ITEM_FILTER,       /* a pill at the filter strip's right; label is the current choice */
+    TG_ITEM_FILTER,       /* a pill in the pane's filter strip; label is the current choice */
     TG_ITEM_BAR,          /* the apply bar, pinned under the pane's content */
     TG_ITEM_LOG,          /* label is the text, value the time, level the severity */
 };
@@ -145,6 +144,9 @@ typedef struct {
 void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s);
 /* A list under the selected row of the last tg_ui_pane; returns the chosen index, -1 on Back, -2 on exit. */
 int tg_ui_dropdown(tg_ui *ui, const char *title, const char *const *options, int n, int current);
+/* A modal with all of `text`, wrapped, under `title`; Up and Down scroll, OK or Back closes it. `level` colours the
+ * title like a log row (0 plain, 1 warning, 2 error). 0 when closed, -1 on exit. */
+int tg_ui_detail(tg_ui *ui, const char *title, const char *text, int level);
 /* A modal over the last screen: 1 for `ok`, 0 for `alt` (or Back), -1 on exit. */
 int tg_ui_dialog(tg_ui *ui, const char *title, const char *text, const char *ok, const char *alt, int danger);
 

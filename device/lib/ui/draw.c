@@ -676,14 +676,14 @@ static int item_h(const tg_ui_item *it) {
     case TG_ITEM_ALERT: return P_ALERT;
     case TG_ITEM_NOTE: return P_NOTE;
     case TG_ITEM_LOG: return 46;
-    case TG_ITEM_SEGMENT: case TG_ITEM_FILTER: return P_STRIP;
+    case TG_ITEM_FILTER: return P_STRIP;
     default: return P_ROW;
     }
 }
 
 static int item_gap(const tg_ui_item *it) {
     switch (it->kind) {
-    case TG_ITEM_SEGMENT: case TG_ITEM_FILTER: return P_STRIP_GAP;
+    case TG_ITEM_FILTER: return P_STRIP_GAP;
     case TG_ITEM_LOG: return 6;
     case TG_ITEM_HEADER: return P_HEAD_GAP;
     case TG_ITEM_LIVE: return P_LIVE_GAP;
@@ -695,7 +695,7 @@ static int item_gap(const tg_ui_item *it) {
     }
 }
 
-static int strip_item(int kind) { return kind == TG_ITEM_FILTER || kind == TG_ITEM_SEGMENT; }
+static int strip_item(int kind) { return kind == TG_ITEM_FILTER; }
 
 static int next_row(const tg_ui_item *items, int n, int i) {
     int kind = items[i++].kind;
@@ -727,41 +727,30 @@ static const char *pane_keys(const tg_ui_item *it) {
     case TG_ITEM_ACTION: return "OK  run";
     case TG_ITEM_BAR: return "OK  apply";
     case TG_ITEM_ALERT: return "OK  open";
-    case TG_ITEM_LOG: return "UP/DOWN  scroll";
-    case TG_ITEM_SEGMENT: return "OK  pick   ·   ›  next source";
-    case TG_ITEM_FILTER: return "OK  list   ·   ›  change";
+    case TG_ITEM_LOG: return "OK  show the line   ·   UP/DOWN  scroll";
+    case TG_ITEM_FILTER: return "OK  list   ·   ‹ ›  filters   ·   DOWN  lines";
     default: return NULL;
     }
 }
 
 static int strip_pill_w(tg_ui *ui, const tg_ui_item *it) {
-    int w = tg_ui_text_width(ui, TG_FONT_SMALL, it->label ? it->label : "");
-    return it->kind == TG_ITEM_FILTER ? w + 54 : w + 32;
+    return tg_ui_text_width(ui, TG_FONT_SMALL, it->label ? it->label : "") + 54;
 }
 
 static void draw_strip(tg_ui *ui, const tg_ui_item *items, int n, pb r, int sel, int focus) {
     int natural = 0, space = r.w - 8 * (n - 1);
     for (int i = 0; i < n; i++) natural += strip_pill_w(ui, &items[i]);
-    int x = r.x, slack = space > natural ? space - natural : 0;
+    int x = r.x;
     int h = 46, y = r.y + (r.h - h) / 2, sh = tg_ui_line_height(ui, TG_FONT_SMALL);
     for (int i = 0; i < n; i++) {
-        const tg_ui_item *it = &items[i];
-        int filter = it->kind == TG_ITEM_FILTER;
-        if (filter && slack) { x += slack; slack = 0; }
-        int w = strip_pill_w(ui, it);
+        int w = strip_pill_w(ui, &items[i]);
         if (space < natural) w = (int)((int64_t)w * space / natural);
-        int on = !filter && it->value && it->value[0] == '1';
-        uint32_t bg = on ? C_ACCENT : C_PANE_CHIP, ink = on ? C_ACCENT_INK : C_TEXT;
-        tg_ui_rect(ui, x, y, w, h, h / 2, bg);
-        if (i == sel && focus) tg_ui_outline(ui, x + 2, y + 2, w - 4, h - 4, h / 2 - 2, 2, on ? C_ACCENT_INK : C_ACCENT);
-        else if (!on) tg_ui_outline(ui, x, y, w, h, h / 2, 1, C_LINE);
-        int max = w - (filter ? 52 : 32);
-        text_fit(ui, TG_FONT_SMALL, x + 16, y + (h - sh) / 2 + 2,
-                 items[i].label ? items[i].label : "", max, ink);
-        if (items[i].kind == TG_ITEM_FILTER) {
-            int tx = x + w - 24, ty = y + h / 2 - 4;
-            for (int j = 0; j < 9; j++) tg_ui_rect(ui, tx + j, ty + j, 18 - 2 * j, 1, 0, ink);
-        }
+        tg_ui_rect(ui, x, y, w, h, h / 2, C_PANE_CHIP);
+        if (i == sel && focus) tg_ui_outline(ui, x + 2, y + 2, w - 4, h - 4, h / 2 - 2, 2, C_ACCENT);
+        else tg_ui_outline(ui, x, y, w, h, h / 2, 1, C_LINE);
+        text_fit(ui, TG_FONT_SMALL, x + 16, y + (h - sh) / 2 + 2, items[i].label ? items[i].label : "", w - 52, C_TEXT);
+        int tx = x + w - 24, ty = y + h / 2 - 4;
+        for (int j = 0; j < 9; j++) tg_ui_rect(ui, tx + j, ty + j, 18 - 2 * j, 1, 0, C_TEXT);
         if (i == sel) {
             ui->row_box[0] = x; ui->row_box[1] = y; ui->row_box[2] = w; ui->row_box[3] = h;
             ui->row_box_ok = 1;
@@ -968,6 +957,103 @@ int tg_ui_dialog(tg_ui *ui, const char *title, const char *text, const char *ok,
     }
 }
 
+#define DETAIL_LINES 640
+
+/* the longest prefix of text (at most len bytes, ending on a character) that fits max_w; one
+ * character at least, so a narrow box still advances */
+static int fit_bytes(tg_ui *ui, int font, const char *text, int len, int max_w) {
+    char buf[256];
+    int lo = 0, hi = len < 255 ? len : 255;
+    while (lo < hi) {
+        int mid = (lo + hi + 1) / 2, cut = mid;
+        while (cut > lo && ((unsigned char)text[cut] & 0xc0) == 0x80) cut--;
+        memcpy(buf, text, (size_t)cut);
+        buf[cut] = 0;
+        if (cut > lo && tg_ui_text_width(ui, font, buf) <= max_w) lo = cut;
+        else hi = mid - 1;
+    }
+    if (lo) return lo;
+    int one = 1;
+    while (one < len && ((unsigned char)text[one] & 0xc0) == 0x80) one++;
+    return one;
+}
+
+/* All of text, wrapped at spaces where it can and anywhere where it cannot; start[i] and len[i] are
+ * line i's bytes. Returns the line count, DETAIL_LINES at most. */
+static int wrap_all(tg_ui *ui, int font, const char *text, int max_w, int *start, int *len) {
+    int n = 0, at = 0, total = (int)strlen(text);
+    while (at < total && n < DETAIL_LINES) {
+        int take = fit_bytes(ui, font, text + at, total - at, max_w);
+        if (at + take < total) {
+            int sp = take;
+            while (sp > 1 && text[at + sp] != ' ') sp--;
+            if (text[at + sp] == ' ' && sp > 0) take = sp;
+        }
+        start[n] = at;
+        len[n++] = take;
+        at += take;
+        while (at < total && text[at] == ' ') at++;
+    }
+    return n;
+}
+
+#ifdef TG_HOST
+static void detail_text(const char *title, const char *text, const int *start, const int *len, int n) {
+    const char *path = getenv("TG_UI_TEXT");
+    FILE *f = path ? fopen(path, "a") : NULL;
+    if (!f) return;
+    fprintf(f, "detail\t%s\n", title);
+    for (int i = 0; i < n; i++) fprintf(f, "wrap\t%.*s\n", len[i], text + start[i]);
+    fclose(f);
+}
+#endif
+
+int tg_ui_detail(tg_ui *ui, const char *title, const char *text, int level) {
+    pb c = cbox(ui);
+    int w = 1040, h = 640, x = c.x + (c.w - w) / 2, y = c.y + (c.h - h) / 2;
+    int pad = 40, top = y + 110, hint_y = y + h - 40 - 37;
+    int lh = tg_ui_line_height(ui, TG_FONT_MONO);
+    int vis = (hint_y - 16 - top) / lh;
+    int start[DETAIL_LINES], len[DETAIL_LINES];
+    int n = wrap_all(ui, TG_FONT_MONO, text, w - 2 * pad, start, len);
+#ifdef TG_HOST
+    detail_text(title, text, start, len, n);
+#endif
+    pb box = { x, y, w, h };
+    uint32_t *base = malloc((size_t)w * (size_t)h * 4);
+    if (!base) return -1;
+    scrim(ui);
+    for (int r = 0; r < h; r++)
+        memcpy(base + (size_t)r * w, ui->px + (size_t)(y + r) * TG_UI_W + x, (size_t)w * 4);
+    uint32_t tc = level == 2 ? C_DANGER : level == 1 ? TG_UI_DOT_AMBER : C_TEXT;
+    int first = 0;
+    for (;;) {
+        restore(ui, base, box);
+        tg_ui_rect(ui, x, y, w, h, 32, C_CARD);
+        tg_ui_outline(ui, x, y, w, h, 32, 2, level == 2 ? 0x99ff6b6bu : C_CARD_EDGE);
+        text_fit(ui, TG_FONT_STRONG, x + pad, y + 30, title, w - 2 * pad, tc);
+        tg_ui_rect(ui, x + pad, y + 92, w - 2 * pad, 1, 0, C_LINE);
+        for (int i = 0; i < vis && first + i < n; i++) {
+            char buf[256];
+            int k = len[first + i] < 255 ? len[first + i] : 255;
+            memcpy(buf, text + start[first + i], (size_t)k);
+            buf[k] = 0;
+            tg_ui_text(ui, TG_FONT_MONO, x + pad, top + i * lh, buf, 0xffc9d4d5u);
+        }
+        char hint[96];
+        if (n > vis) snprintf(hint, sizeof hint, "UP/DOWN  scroll   ·   OK  close   ·   %d-%d of %d", first + 1,
+                              first + vis < n ? first + vis : n, n);
+        else snprintf(hint, sizeof hint, "OK  close");
+        tg_ui_text(ui, TG_FONT_SMALL, x + pad, hint_y, hint, C_MUTED);
+        tg_ui_present(ui);
+        int k = tg_ui_key(ui, -1);
+        if (k == TG_UI_UP && first > 0) first--;
+        if (k == TG_UI_DOWN && first + vis < n) first++;
+        if (k == TG_UI_OK || k == TG_UI_BACK || k == TG_UI_LEFT) { free(base); return 0; }
+        if (k == TG_UI_EXIT) { free(base); return -1; }
+    }
+}
+
 int tg_ui_dropdown(tg_ui *ui, const char *title, const char *const *options, int n, int current) {
     pb c = cbox(ui);
     if (n <= 0) return -1;
@@ -976,7 +1062,7 @@ int tg_ui_dropdown(tg_ui *ui, const char *title, const char *const *options, int
     int x = c.x + c.w - PAD - w, y = c.y + 214;
     int rx = 0, ry = 0, rw = 0, rh = 0;
     if (row_box(ui, &rx, &ry, &rw, &rh) == 0) {
-        x = rx + rw - w;
+        x = rw < w ? rx : rx + rw - w;   /* a pill narrower than the list: under its left edge */
         if (x < c.x + PAD) x = c.x + PAD;
         if (x + w > c.x + c.w - PAD) x = c.x + c.w - PAD - w;
         y = ry + rh + 8;
