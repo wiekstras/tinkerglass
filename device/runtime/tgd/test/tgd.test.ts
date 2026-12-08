@@ -845,30 +845,27 @@ describe("start", () => {
     assert.equal(tgd(r, "stop").ok, true);
   });
 
-  test("a reload's launch goes to the next UI's menu once that UI runs", async () => {
+  test("apps handed on with a reload go to the next UI's menu once it runs, beside other requests", async () => {
     const r = makeRoot();
     tgd(r, "commit", stage(r));
-    assert.equal(tgd(r, "start", "--detach").ok, true);
-    await until(() => read(r, "ui.log").includes("start"));
     const run = join(r.dir, "data/vendor/tinkerglass/run");
     mkdirSync(join(run, "menu"), { recursive: true });
+    writeFileSync(join(run, "launch.after-settings-1-1"), "stale.0\n");   // from a session without its reload
+    assert.equal(tgd(r, "start", "--detach").ok, true);
+    await until(() => read(r, "ui.log").includes("start"));
+    assert.ok(!existsSync(join(run, "launch.after-settings-1-1")), "dropped at the start");
+    const requests = () => readdirSync(join(run, "menu")).filter((f) => f.startsWith("launch-")).sort();
     writeFileSync(join(r.dir, "ui.mode"), "slow");
-    writeFileSync(join(run, "reload.req"), "settings\nlaunch pcdisplay.0\n");
+    writeFileSync(join(run, "launch.after-settings-2-1"), "pcdisplay.0\nstream.0\n../x\n");
+    writeFileSync(join(run, "menu/launch-host-1-1"), "host.0\n");   // another writer's, not taken yet
+    writeFileSync(join(run, "reload.req"), "settings\n");
     await until(() => read(r, "ui.log").split("\n").filter((l) => l.startsWith("start")).length === 2);
-    assert.ok(!existsSync(join(run, "menu/launch.req")), "not while the new UI has drawn nothing");
-    writeFileSync(join(run, "menu/launch.req"), "host.0\n");   // a host's request the menu has not taken
-    await until(() => read(r, "data/vendor/tinkerglass/run/health").includes("frames=12"));
-    await sleep(600);   // tgd polls every 200 ms: it has tried by now
-    assert.equal(readFileSync(join(run, "menu/launch.req"), "utf8"), "host.0\n", "never replaced");
-    rmSync(join(run, "menu/launch.req"));
-    await until(() => existsSync(join(run, "menu/launch.req")));
-    assert.equal(readFileSync(join(run, "menu/launch.req"), "utf8"), "pcdisplay.0\n", "handed over once the other is taken");
-    rmSync(join(run, "menu/launch.req"));
-    writeFileSync(join(r.dir, "ui.mode"), "ok");
-    writeFileSync(join(run, "reload.req"), "settings\nlaunch ../x\n");
-    await until(() => read(r, "data/vendor/tinkerglass/log/tinkerglass.log").includes("ignoring an invalid launch"));
-    await until(() => read(r, "ui.log").split("\n").filter((l) => l.startsWith("start")).length === 3);
-    assert.ok(!existsSync(join(run, "menu/launch.req")), "an invalid id is never handed on");
+    assert.ok(!existsSync(join(run, "launch.after-settings-2-1")), "taken with the reload");
+    assert.deepEqual(requests(), ["launch-host-1-1"], "nothing while the new UI has drawn nothing");
+    await until(() => requests().length === 3);
+    assert.deepEqual(requests().map((f) => readFileSync(join(run, "menu", f), "utf8")).sort(),
+      ["host.0\n", "pcdisplay.0\n", "stream.0\n"], "each its own request; the other writer's untouched");
+    assert.match(read(r, "data/vendor/tinkerglass/log/tinkerglass.log"), /ignoring an invalid app to start/);
     assert.equal(tgd(r, "stop").ok, true);
   });
 

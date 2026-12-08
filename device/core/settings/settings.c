@@ -10,6 +10,7 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
+#include "tg_request.h"
 #include "tg_status.h"
 #include "tg_ui.h"
 #include "tgc.h"
@@ -44,7 +45,7 @@ static int g_nmods;
 enum { APP_APP, APP_TOGGLE, APP_ACTION };
 typedef struct {
     const char *id, *label, *state;
-    int kind, on, want;
+    int kind, on, want, after;   /* after: listed for the next UI (the reload at closing would stop it) */
     int64_t until;
 } app_t;
 static app_t g_apps[MAX_APPS];
@@ -388,30 +389,16 @@ static int request(const char *dir, const char *file, const char *what) {
     return 1;
 }
 
-/* core.menu claims requests by renaming them away; one it has not taken yet stays whole and
- * this one waits for it to go. */
-static int launch_id(const char *id) {
-    char p[TGC_PATH_MAX], line[TXT + 2];
-    tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_LAUNCH_REQ);
+/* A launch request for core.menu (tg_request.h); publish 0: only prepared, path names it. */
+static int request_launch(const char *id, int publish, char *path, size_t n) {
+    char prefix[TGC_PATH_MAX], line[TXT + 2];
+    tgc_join(prefix, sizeof prefix, TG_PATH_RUN, TG_FILE_LAUNCH);
     int len = snprintf(line, sizeof line, "%s\n", id), rc = -1;
     if (len < 0 || (size_t)len >= sizeof line) errno = ENAMETOOLONG;
-    else
-        for (int64_t t0 = tgc_mono_ms(); (rc = tgc_write_new(p, line, (size_t)len, 0644)) < 0 && errno == EEXIST &&
-                                         tgc_mono_ms() - t0 < TG_LIMIT_LINK_LAUNCH_TAKE_MS;)
-            tgc_sleep_ms(25);
-    if (rc < 0) {
-        tgc_log('E', "settings", "cannot request %s: %s", id, errno == EEXIST ? "an earlier request was not taken" : strerror(errno));
-        return 0;
-    }
-    return 1;
-}
-
-static int toggle_app(app_t *a) {
-    if (a->want >= 0) return 1;
-    if (!launch_id(a->id)) return 0;
-    a->want = !a->on;
-    a->until = tgc_mono_ms() + WANT_MS;
-    return 1;
+    else rc = publish ? tg_request_put(prefix, "settings", line, (size_t)len, path, n)
+                      : tg_request_prepare(prefix, "settings", line, (size_t)len, path, n);
+    if (rc < 0) tgc_log('E', "settings", "cannot request %s: %s", id, strerror(errno));
+    return rc == 0;
 }
 
 enum { TAB_HOME, TAB_APPS, TAB_MODS, TAB_LOGS, TAB_SYSTEM, NTABS };
@@ -523,7 +510,7 @@ static void build_apps(frame_t *f) {
         if (a->kind == APP_TOGGLE) {
             int on = a->want >= 0 ? a->want : a->on;
             add(f, (tg_ui_item){ .label = a->label, .kind = TG_ITEM_TOGGLE, .value = on ? "1" : "0",
-                                 .detail = a->want < 0 ? NULL : on ? "Starting…" : "Stopping…",
+                                 .detail = a->want < 0 ? NULL : a->after ? "After applying" : on ? "Starting…" : "Stopping…",
                                  .dot = a->want >= 0 ? TG_UI_DOT_AMBER : 0 });
         } else {
             add(f, (tg_ui_item){ .label = a->label, .kind = a->kind == APP_ACTION ? TG_ITEM_ACTION : TG_ITEM_SUBMENU });
@@ -710,13 +697,43 @@ static void build_tabs(tg_ui_tab *tabs) {
     tabs[TAB_SYSTEM] = (tg_ui_tab){ .label = "System", .icon = TG_ICON_SYSTEM };
 }
 
+#define MAX_AFTER 8
+
 typedef struct {
     int tab, content, sel[NTABS], page, field;
     line_id anchor[NTABS];
-    int reload, launch, action, failed;
+    int reload, ready, action, failed, nafter;   /* ready: the reload and its apps are prepared */
     const char *note;
     char uptime[32], storage[32];
+    char launch[TG_REQUEST_PATH];          /* an app's request, published once the popup is gone */
+    char after[MAX_AFTER * (TXT + 1)];     /* ids the reload at closing would stop: for the next UI */
+    char after_req[TG_REQUEST_PATH];       /* their request to tgd, prepared */
 } console_t;
+
+/* Apps. A toggle or an action starts at once; an app closes the console and starts once the popup
+ * is gone (it opens its own). With a reload pending at closing, which stops what this UI started,
+ * each of them goes to the next UI instead (tgd hands them over once it runs). */
+static int app_key(console_t *c, app_t *a, int key) {
+    if ((key != TG_UI_OK && !(key == TG_UI_RIGHT && a->kind == APP_TOGGLE)) || a->want >= 0) return 0;
+    if (a->after) return a->kind == APP_APP;   /* listed for the next UI already */
+    char now[TG_REQUEST_PATH];
+    size_t used = strlen(c->after);
+    int ok = c->reload ? c->nafter < MAX_AFTER && snprintf(c->after + used, sizeof c->after - used, "%s\n", a->id) < (int)(sizeof c->after - used)
+           : request_launch(a->id, a->kind != APP_APP, a->kind == APP_APP ? c->launch : now, sizeof now);
+    if (!ok) {
+        c->after[used] = 0;
+        c->note = "Not started";
+        c->failed = 1;
+        return 0;
+    }
+    c->nafter += c->reload;
+    a->after = c->reload;
+    if (a->kind == APP_TOGGLE) {
+        a->want = !a->on;
+        a->until = c->reload ? INT64_MAX : tgc_mono_ms() + WANT_MS;
+    } else if (c->reload && a->kind == APP_ACTION) c->note = "Runs after applying";
+    return a->kind == APP_APP;
+}
 
 static void remember_load(console_t *c) {
     char p[TGC_PATH_MAX], b[128];
@@ -749,7 +766,7 @@ static int save_live(modset_t *m, field_t *fd) {
 }
 
 static int refresh_interval(void) {
-    for (int i = 0; i < g_napps; i++) if (g_apps[i].want >= 0) return PENDING_MS;
+    for (int i = 0; i < g_napps; i++) if (g_apps[i].want >= 0 && !g_apps[i].after) return PENDING_MS;
     return REFRESH_MS;
 }
 
@@ -927,10 +944,7 @@ static int handle_key(tg_ui *ui, console_t *c, const frame_t *f, int key) {
     if (key == TG_UI_LEFT || key == TG_UI_BACK) { c->content = 0; return 0; }
     if (*sel < 0 || (key != TG_UI_OK && key != TG_UI_RIGHT)) return 0;
     if (c->tab == TAB_LOGS) return logs_key(ui, c, key, *sel);
-    if (c->tab == TAB_APPS && g_apps[*sel].kind == APP_TOGGLE) {
-        if (!toggle_app(&g_apps[*sel])) { c->note = "Not started"; c->failed = 1; }
-        return 0;
-    }
+    if (c->tab == TAB_APPS) return app_key(c, &g_apps[*sel], key);
     if (key != TG_UI_OK) return 0;
     switch (c->tab) {
     case TAB_HOME: {
@@ -940,11 +954,6 @@ static int handle_key(tg_ui *ui, console_t *c, const frame_t *f, int key) {
         c->anchor[TAB_LOGS] = g_jump = l->id;
         break;
     }
-    case TAB_APPS:
-        if (g_apps[*sel].kind == APP_APP && c->reload) { c->launch = *sel; return 1; }   /* goes with the reload request */
-        if (launch_id(g_apps[*sel].id)) return g_apps[*sel].kind == APP_APP;   /* an app closes the console */
-        c->note = "Not started"; c->failed = 1;
-        break;
     case TAB_MODS:
         c->page = *sel;
         c->field = 0;
@@ -953,6 +962,38 @@ static int handle_key(tg_ui *ui, console_t *c, const frame_t *f, int key) {
     case TAB_SYSTEM: return system_key(ui, c, *sel);
     }
     return 0;
+}
+
+static void reload_paths(char *flag, char *aside, size_t n) {
+    tgc_join(flag, n, TG_PATH_RUN, TG_FILE_RELOAD_REQ);
+    tg_request_aside(flag, ".", aside, n);
+}
+
+/* What closing hands on is written while the console is still open to say that it failed; it is
+ * published once the popup is gone (publish_close). */
+static int prepare_close(console_t *c) {
+    if (!c->reload) return 1;
+    char flag[TGC_PATH_MAX], aside[TGC_PATH_MAX], prefix[TGC_PATH_MAX];
+    reload_paths(flag, aside, sizeof flag);
+    tgc_join(prefix, sizeof prefix, TG_PATH_RUN, TG_FILE_LAUNCH_AFTER);
+    if (tgc_write_str(aside, "settings\n") == 0 &&
+        (!c->nafter || tg_request_prepare(prefix, "settings", c->after, strlen(c->after), c->after_req, sizeof c->after_req) == 0))
+        return c->ready = 1;
+    tgc_log('E', "settings", "cannot prepare the reload: %s", strerror(errno));
+    unlink(aside);
+    c->note = "Not applied";
+    c->failed = 1;
+    return 0;
+}
+
+/* the apps for the next UI before the reload that brings it up: tgd collects them with it */
+static void publish_close(const console_t *c) {
+    char flag[TGC_PATH_MAX], aside[TGC_PATH_MAX];
+    reload_paths(flag, aside, sizeof flag);
+    if (c->ready && *c->after_req && tg_request_publish(c->after_req) < 0)
+        tgc_log('E', "settings", "cannot hand the apps to the next UI: %s", strerror(errno));
+    if (c->ready && rename(aside, flag) < 0) tgc_log('E', "settings", "cannot request the reload: %s", strerror(errno));
+    if (*c->launch && tg_request_publish(c->launch) < 0) tgc_log('E', "settings", "cannot start the app: %s", strerror(errno));
 }
 
 int main(void) {
@@ -966,7 +1007,7 @@ int main(void) {
     sort_home();
     tg_ui *ui = tg_ui_open_popup("settings");
     if (!ui) return 1;
-    console_t c = { .page = -1, .action = ACT_NONE, .launch = -1 };
+    console_t c = { .page = -1, .action = ACT_NONE };
     remember_load(&c);
     frame_t frame;
     int draw = 1;
@@ -981,7 +1022,7 @@ int main(void) {
         draw = c.note != NULL;
         c.note = NULL; c.failed = 0;
         if (key != TG_UI_NONE) {
-            if (handle_key(ui, &c, &frame, key)) break;
+            if (handle_key(ui, &c, &frame, key) && (prepare_close(&c) || key == TG_UI_EXIT)) break;
             draw = 1;
         }
         if (key == TG_UI_NONE || tgc_mono_ms() - polled >= interval) {
@@ -1003,7 +1044,7 @@ int main(void) {
         tg_ui_present(ui);
         usleep(800000);
     } else if (c.action == ACT_STOP_ONLY) {
-        tg_ui_message(ui, "Stopping mods…", "Could not turn tinkerglass off: it still starts at power-on.");
+        tg_ui_message(ui, "Stopping mods…", "The switch that keeps tinkerglass off at power-on could not be set.");
         tg_ui_present(ui);
         usleep(2500000);
     } else if (c.reload) {
@@ -1013,11 +1054,6 @@ int main(void) {
     }
     remember_save(&c);
     tg_ui_close(ui);
-    if (c.reload) {
-        /* the reload stops what the current UI starts: tgd hands the app to the next UI's menu */
-        char why[TXT + 20] = "settings\n";
-        if (c.launch >= 0) snprintf(why, sizeof why, "settings\nlaunch %s\n", g_apps[c.launch].id);
-        request(TG_PATH_RUN, TG_FILE_RELOAD_REQ, why);
-    }
+    publish_close(&c);
     return 0;
 }

@@ -1,11 +1,11 @@
 // Host tests for the link (core.link): the host build (-DTG_HOST: paths under $TG_ROOT) with
 // fifos as its endpoint files, the TypeScript client of host/core/src/link.ts as the host (so
 // they also check that client's hand-written protobuf against the nanopb code), and the test
-// playing core.menu (it takes run/menu/launch.req and starts the app).
+// playing core.menu (it takes the launch requests in run/menu/ and starts the app).
 // Run: pnpm test (or tsx --test device/core/link/test/link.test.ts); Linux and a C compiler (mkfifo, /proc; skipped elsewhere).
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type ReadStream, type WriteStream } from "node:fs";
+import { copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type ReadStream, type WriteStream } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
@@ -99,20 +99,24 @@ function startLink(r: Root): ChildProcess {
   return p;
 }
 
-/** core.menu's part: take the request, start the app; `ready` after readyMs (demo writes it). */
+/** core.menu's part: take each request (claimed by renaming it, tg_request.h), start the app;
+ *  `ready` after readyMs (demo writes it). */
 function playMenu(r: Root, opts: { readyMs?: number } = {}): string[] {
   const lines: string[] = [];
-  const req = join(r.run, "menu/launch.req");
+  const dir = join(r.run, "menu");
   r.menu = setInterval(() => {
-    if (!existsSync(req)) return;
-    const line = readFileSync(req, "utf8").trim();
-    unlinkSync(req);
-    lines.push(line);
-    const mod = line.split(" ")[0].split(".")[0];
-    const app = spawn(join(r.version, "mods", mod, "bin/app"), ["30"], { stdio: "ignore", detached: true });
-    procs.push(app);
-    if (mod === "demo" && opts.readyMs !== undefined)
-      setTimeout(() => writeFileSync(join(r.run, "demo/ready"), `${app.pid}\n`), opts.readyMs);
+    for (const name of readdirSync(dir).filter((f) => f.startsWith("launch-"))) {
+      const taken = join(dir, `.taken-${name}`);
+      renameSync(join(dir, name), taken);
+      const line = readFileSync(taken, "utf8").trim();
+      unlinkSync(taken);
+      lines.push(line);
+      const mod = line.split(" ")[0].split(".")[0];
+      const app = spawn(join(r.version, "mods", mod, "bin/app"), ["30"], { stdio: "ignore", detached: true });
+      procs.push(app);
+      if (mod === "demo" && opts.readyMs !== undefined)
+        setTimeout(() => writeFileSync(join(r.run, "demo/ready"), `${app.pid}\n`), opts.readyMs);
+    }
   }, 20);
   return lines;
 }
@@ -219,7 +223,7 @@ describe("core.link", { timeout: 60_000 }, () => {
     assert.equal(await code(l.launch({ entry: "demo", args: ["a b"] })), Code.INVALID);
     assert.equal(await code(l.launch({ entry: "" })), Code.INVALID);
     assert.equal(await code(l.launch({ entry: "demo", readyTimeoutMs: 1000 })), Code.NO_UI, "nobody takes the request");
-    assert.ok(!existsSync(join(r.run, "menu/launch.req")), "an untaken request is removed");
+    assert.deepEqual(readdirSync(join(r.run, "menu")), [], "an untaken request is withdrawn, nothing else left");
     playMenu(r);                                   // demo never writes ready
     try {
       assert.equal(await code(l.launch({ entry: "quick", readyTimeoutMs: 2000 })), Code.FAILED);

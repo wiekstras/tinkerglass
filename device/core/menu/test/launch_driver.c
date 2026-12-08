@@ -1,12 +1,17 @@
-/* Host driver for core.menu's launch requests: one turn of the launch worker at a time, and a
- * writer that puts its own request in place while the worker reads one.
- * argv: <request path> <app>; the app is entry demo.0. stdin, one command per line:
- *   race <line>   while the next take reads, a writer puts <line> in place of the request
- *   take          one turn of the worker; answers "taken"
+/* Host driver for core.menu: its menu-file lines and its launch requests (tg_request.h), one
+ * worker turn at a time, with a writer that leaves a request while the worker reads another.
+ * argv: <request prefix> <app>; the app is the run of every line added. stdin, one per line:
+ *   line <menu line, "|" for a tab>   add an entry from the menu file: "added", "bad" or "full"
+ *   more <id>     whether the entry goes into the More menu: "more 1" or "more 0"
+ *   put <line>    a writer's request
+ *   race <line>   a writer's request, left while the next take reads one
+ *   take          one turn of the worker; "taken"
+ *   stale         the turn at the UI's start, which drops what is there unread; "taken"
  * SPDX-License-Identifier: AGPL-3.0-or-later */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -15,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -23,19 +29,18 @@ static ssize_t racing_read(int fd, void *buf, size_t n);
 #include "../menu.c"
 #undef read
 
-static char g_race[300];
+static char g_race[300], g_app[300];
+
+static void put(const char *line) {
+    char text[310], path[TG_REQUEST_PATH];
+    int len = snprintf(text, sizeof text, "%s\n", line);
+    if (tg_request_put(g_launch, "test", text, (size_t)len, path, sizeof path) < 0) printf("put failed\n");
+}
 
 static ssize_t racing_read(int fd, void *buf, size_t n) {
     ssize_t r = read(fd, buf, n);
     if (*g_race) {
-        char tmp[sizeof g_launch_req + 8];
-        snprintf(tmp, sizeof tmp, "%s.tmp", g_launch_req);
-        FILE *f = fopen(tmp, "w");
-        if (f) {
-            fprintf(f, "%s\n", g_race);
-            fclose(f);
-            rename(tmp, g_launch_req);
-        }
+        put(g_race);
         g_race[0] = 0;
     }
     return r;
@@ -59,21 +64,29 @@ int main(int argc, char **argv) {
     if (argc != 3) return 2;
     static const tg_host host = { .sdk = TG_SDK, .mod_id = "core.menu", .log = fake_log, .path = fake_path };
     H = &host;
-    snprintf(g_launch_req, sizeof g_launch_req, "%s", argv[1]);
+    snprintf(g_launch, sizeof g_launch, "%s", argv[1]);
+    snprintf(g_app, sizeof g_app, "%s", argv[2]);
     build_app_env();
-    slot_t *s = slot_for("demo.0");
-    snprintf(s->label, sizeof s->label, "Demo");
-    snprintf(s->mod, sizeof s->mod, "demo");
-    snprintf(s->run, sizeof s->run, "%s", argv[2]);
-    char line[300];
+    char line[1100];
     while (fgets(line, sizeof line, stdin)) {
         line[strcspn(line, "\n")] = 0;
-        if (!strncmp(line, "race ", 5)) snprintf(g_race, sizeof g_race, "%s", line + 5);
-        if (!strcmp(line, "take")) {
-            take_request();
+        if (!strncmp(line, "line ", 5)) {
+            for (char *c = line; *c; c++) if (*c == '|') *c = '\t';
+            int r = add_menu_line(line + 5);
+            /* the file's run is install-relative; the test's app is anywhere */
+            if (r > 0) snprintf(g_slots[g_nslots - 1].run, sizeof g_slots[0].run, "%s", g_app);
+            printf("%s\n", r > 0 ? "added" : r == 0 ? "bad" : "full");
+        } else if (!strncmp(line, "more ", 5)) {
+            int on = -1;
+            for (int i = 0; i < g_nslots; i++) if (!strcmp(g_slots[i].id, line + 5)) on = in_more_menu(&g_slots[i]);
+            printf("more %d\n", on);
+        } else if (!strncmp(line, "put ", 4)) put(line + 4);
+        else if (!strncmp(line, "race ", 5)) snprintf(g_race, sizeof g_race, "%s", line + 5);
+        else if (!strcmp(line, "take") || !strcmp(line, "stale")) {
+            take_requests(!strcmp(line, "stale"));
             printf("taken\n");
-            fflush(stdout);
         }
+        fflush(stdout);
     }
     return 0;
 }

@@ -23,6 +23,7 @@
 #include <unistd.h>
 
 #include "tgd.h"
+#include "tg_request.h"
 #include "boot.h"
 
 /* Host test builds may shorten the timers; device builds use the contract. */
@@ -83,6 +84,38 @@ static int acquire_lock(void) {
     return fd;   /* held for the life of the session */
 }
 
+#define MAX_AFTER 8
+typedef struct { char id[MAX_AFTER][64]; int n; } after_t;
+
+/* The console's apps for after a reload (contract files.launch_after: one id per line). */
+static void take_after(after_t *a, const char *mode) {
+    char prefix[TGC_PATH_MAX], paths[TG_REQUEST_MAX][TG_REQUEST_PATH], text[MAX_AFTER * 66];
+    runf(prefix, sizeof prefix, TG_FILE_LAUNCH_AFTER);
+    int n = tg_request_list(prefix, paths, TG_REQUEST_MAX);
+    for (int i = 0; i < n; i++) {
+        if (tg_request_take(paths[i], text, sizeof text) < 0) continue;
+        char *save = NULL;
+        for (char *id = strtok_r(text, "\n", &save); id; id = strtok_r(NULL, "\n", &save)) {
+            if (!tgc_valid_token(id, sizeof a->id[0] - 1)) tgc_log('W', "tgd", "%s: ignoring an invalid app to start", mode);
+            else if (a->n == MAX_AFTER) tgc_log('W', "tgd", "%s: too many apps to start after the reload", mode);
+            else snprintf(a->id[a->n++], sizeof a->id[0], "%s", id);
+        }
+    }
+}
+
+/* to core.menu's requests, as a tap would start them */
+static void hand_after(after_t *a, const char *mode) {
+    char prefix[TGC_PATH_MAX], path[TG_REQUEST_PATH], line[sizeof a->id[0] + 1];
+    runf(prefix, sizeof prefix, TG_FILE_LAUNCH);
+    for (int i = 0; i < a->n; i++) {
+        int len = snprintf(line, sizeof line, "%s\n", a->id[i]);
+        if (tg_request_put(prefix, "tgd", line, (size_t)len, path, sizeof path) == 0)
+            tgc_log('I', "tgd", "%s: starting %s after the reload", mode, a->id[i]);
+        else tgc_log('E', "tgd", "%s: cannot hand %s to the menu: %s", mode, a->id[i], strerror(errno));
+    }
+    a->n = 0;
+}
+
 static void clear_run(void) {
     static const char *files[] = { TG_FILE_HEALTH, TG_FILE_BREADCRUMB, TG_FILE_CRASH, TG_FILE_SESSION,
                                    TG_FILE_RESTART_REQ, TG_FILE_RELOAD_REQ, TG_FILE_POWER_REQ, TG_FILE_GUI_HIDE,
@@ -92,6 +125,8 @@ static void clear_run(void) {
         runf(p, sizeof p, files[i]);
         unlink(p);
     }
+    after_t stale = {0};
+    take_after(&stale, "start");    /* handed on to a session that ended before its reload */
 }
 
 static void clear_child_files(void) {
@@ -629,7 +664,7 @@ int cmd_session(int boot, int detach) {
     pid_t self = getpid();
     int64_t window_start = tgc_mono_ms(), started;
     int crashes = 0, healthy = 0, rc = 0;
-    char launch_after[64] = "";    /* a reload's app, for core.menu once the new UI runs */
+    after_t after = {0};          /* apps for the UI a reload brings up, once it runs */
     /* boot: a healthy start still counts as an attempt until it has run this
      * long. A failure that only shows minutes later (a kernel panic from a
      * wedged TEE call, ~2 min after the UI was killed) then still
@@ -693,6 +728,8 @@ int cmd_session(int boot, int detach) {
         runf(p, sizeof p, TG_FILE_SWITCH_REQ);
         if (tgc_exists(p)) {
             unlink(p);
+            if (after.n) tgc_log('W', "tgd", "%s: switch: %d app(s) for after the reload not started", mode, after.n);
+            after.n = 0;              /* their ids name the old version's entries */
             idx_t nx;
             char nreal[PATH_MAX];
             int nexp = 0;
@@ -743,29 +780,12 @@ int cmd_session(int boot, int detach) {
         /* reload (the settings app changed a mod's config): a fresh UI, not a crash */
         runf(p, sizeof p, TG_FILE_RELOAD_REQ);
         if (tgc_exists(p)) {
-            char req[128] = "";
-            tgc_read(p, req, sizeof req);
             unlink(p);
-            /* "launch <id>": an app opened after the change; the UI this reload stops would take it
-             * down, so it starts once the next UI runs (below) */
-            const char *l = strstr(req, "launch ");
-            if (l && (l == req || l[-1] == '\n')) {
-                l += 7;
-                size_t n = strcspn(l, "\n");
-                launch_after[0] = 0;
-                if (n < sizeof launch_after) {
-                    memcpy(launch_after, l, n);
-                    launch_after[n] = 0;
-                }
-                if (!tgc_valid_token(launch_after, sizeof launch_after - 1)) {
-                    tgc_log('W', "tgd", "%s: reload: ignoring an invalid launch", mode);
-                    launch_after[0] = 0;
-                }
-            }
             tgc_log('I', "tgd", "%s: reloading the UI (settings changed)", mode);
             let_ui_settle(proc_age_ms(child), "the modded UI");
             stop_apps();
             kill_child(child);
+            take_after(&after, mode);   /* the console hands its apps on before it asks for the reload */
             clear_child_files();
             child = spawn_ui(preload, expected);
             started = tgc_mono_ms();
@@ -773,19 +793,7 @@ int cmd_session(int boot, int detach) {
             write_session(mode, self, child, tgc_now_ms(), 0);
             continue;
         }
-        if (*launch_after && ui_running(child, expected)) {
-            runf(p, sizeof p, TG_FILE_LAUNCH_REQ);
-            char line[sizeof launch_after + 1];
-            int len = snprintf(line, sizeof line, "%s\n", launch_after);
-            /* never over a request the menu has not taken yet (a host's, the console's): next turn */
-            if (tgc_write_new(p, line, (size_t)len, 0644) == 0) {
-                tgc_log('I', "tgd", "%s: launching %s after the reload", mode, launch_after);
-                launch_after[0] = 0;
-            } else if (errno != EEXIST) {
-                tgc_log('E', "tgd", "%s: cannot hand %s to the menu: %s", mode, launch_after, strerror(errno));
-                launch_after[0] = 0;
-            }
-        }
+        if (after.n && ui_running(child, expected)) hand_after(&after, mode);
         int status;
         pid_t r = waitpid(child, &status, WNOHANG);
         if (r == child) {

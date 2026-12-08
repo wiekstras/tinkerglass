@@ -103,16 +103,6 @@ int tgc_write_str(const char *path, const char *s) {
     return tgc_write_atomic(path, s, strlen(s), 0644);
 }
 
-int tgc_write_new(const char *path, const void *data, size_t len, mode_t mode) {
-    char side[TGC_PATH_MAX];
-    snprintf(side, sizeof side, "%s.new.%d", path, (int)getpid());
-    if (tgc_write_atomic(side, data, len, mode) < 0) return -1;
-    int rc = link(side, path), err = errno;
-    unlink(side);
-    errno = err;
-    return rc;
-}
-
 long tgc_read_long(const char *path, long dflt) {
     char buf[64];
     if (tgc_read(path, buf, sizeof buf) <= 0) return dflt;

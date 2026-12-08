@@ -193,14 +193,18 @@ running one stays until the next start), so those stop and start as before. A bo
 that is healthy but not yet stable counts as a good boot when it switches. Restarting a running
 session (`tg start`, the app's Restart) uses the reload request the same way.
 
-### Starting apps from a host
+### Starting apps: launch requests
 
-`core.menu` starts an entry's app when `run/menu/launch.req` holds `<entry or mod id> [args]`:
-the same environment and SELinux domain as a tap (`dji_services`), the args after the entry's
-own. `tg dev open`, the PC Display panel and eyepiece-pc use it. An app started from the ADB shell
-runs as `su` instead, with the shell's environment. The request needs the mods running; nothing
-else picks it up. `core.menu` claims a request by renaming it to `launch.req.taken` before reading
-it, so one written meanwhile waits for its next poll (100 ms) instead of being removed unread.
+`core.menu` starts an entry's app for a launch request, a file `run/menu/launch-<writer>-<pid>-<n>`
+holding `<entry or mod id> [args]`: the same environment and SELinux domain as a tap
+(`dji_services`), the args after the entry's own. The console, tgd (after a reload), core.link (the
+PC Display panel, eyepiece-pc) and `tg dev open` write them; an app started from the ADB shell runs
+as `su` instead, with the shell's environment. One protocol for every writer
+(`device/sdk/tg_request.h`): a request has a name of its own, so none replaces another; it is
+written as `.<name>` and renamed into place, so `core.menu` never reads half of one; `core.menu`
+claims it by renaming exactly that file away before reading it (every 100 ms); a writer that waits
+for its request to be taken and gives up removes its own file, never another's. The requests need
+the mods running; a new UI drops the ones from before it unread.
 
 ### No panic combo
 
@@ -361,12 +365,14 @@ settings schema into the installed version (`settings`). A setting marked `"live
 is saved to `config/<id>.conf` as it changes and its mod notices the change itself, so a choice
 (a sound, a background, an OSD font) is heard or seen at once. The others are staged until Back or
 Apply; only pages with such settings have an Apply bar. On closing, the console requests a UI
-reload (`run/reload.req`) if a staged write required one. An app opened from Apps then goes in that
-request (`launch <entry id>` after the first line) rather than to the menu: the reload would stop it.
-`tgd` writes it to `run/menu/launch.req` once the new UI's loader reports every module initialised
-and frames drawn. Otherwise Apps writes `run/menu/launch.req` itself, and an app closes the console
-only once its request is in. Neither the console nor `tgd` replaces a request `core.menu` has not
-taken yet (`tgc_write_new`: a side file linked in place). System acts on tinkerglass itself: reboot the goggles, stop
+reload (`run/reload.req`, a flag any writer may set) if a staged write required one. What Apps
+starts after such a change would die with that reload, so it goes to the next UI instead: the
+console leaves tgd a request of its own (`run/launch.after-*`, one id per line) before the flag,
+tgd takes those requests with the reload and, once the new UI's loader reports every module
+initialised and frames drawn, turns each id into a launch request. Without a pending reload, a
+toggle or an action is requested at once and an app once the console's popup is released (the app
+opens its own); the console writes the request before it closes, to say "Not started" when it
+cannot, and only names it into place after. System acts on tinkerglass itself: reboot the goggles, stop
 the mods until the next power-on (`run/stop.req`), and turn tinkerglass off for good (the kill
 switch, `state/disabled`, then the same stop). Each ends the app once its request is written; the session
 does the rest. A request that cannot be written keeps the console open with a red note: a Turn off

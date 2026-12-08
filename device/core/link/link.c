@@ -21,8 +21,8 @@
  * One thread per interface: open the two endpoint files (ep1 host to goggles, ep2 goggles to
  * host; tg-usbd holds ep0), read one framed message per transfer, answer, repeat; reopen after
  * an error. A request is answered before the next one is read, so a client sees its answers in
- * order. Launch writes core.menu's launch request (run/menu/launch.req, the path of a menu tap)
- * and waits for the app to report ready (`ready` with its pid in its run dir).
+ * order. Launch leaves core.menu a launch request (tg_request.h; the path of a menu tap) and
+ * waits for the app to report ready (`ready` with its pid in its run dir).
  *
  * Host test builds (-DTG_HOST) put every device path under $TG_ROOT (tgc_path).
  */
@@ -47,6 +47,7 @@
 
 #include "pb_decode.h"
 #include "pb_encode.h"
+#include "tg_request.h"
 #include "tgc.h"
 #include "tinkerglass-control.pb.h"
 
@@ -235,9 +236,9 @@ static void do_launch(const tinkerglass_control_v1_Launch *l, response *r) {
         goto out;
     }
 
-    char req[TGC_PATH_MAX];
-    tgc_join(req, sizeof req, TG_PATH_RUN, TG_FILE_LAUNCH_REQ);
-    if (tgc_write_atomic(req, line, (size_t)len, 0644) < 0) {       /* tmp + rename: whole or not at all */
+    char prefix[TGC_PATH_MAX], req[TG_REQUEST_PATH];
+    tgc_join(prefix, sizeof prefix, TG_PATH_RUN, TG_FILE_LAUNCH);
+    if (tg_request_put(prefix, "link", line, (size_t)len, req, sizeof req) < 0) {
         set_msg(r, tinkerglass_control_v1_Code_CODE_NO_UI, "cannot write the launch request (%s): is the modded UI running?",
                 strerror(errno));
         goto out;
@@ -246,8 +247,7 @@ static void do_launch(const tinkerglass_control_v1_Launch *l, response *r) {
        l->args_count == 1 ? "" : "s", l->ready_timeout_ms ? ", waiting for ready" : "");
     int64_t t0 = tgc_mono_ms();
     while (tgc_exists(req) && tgc_mono_ms() - t0 < TG_LIMIT_LINK_LAUNCH_TAKE_MS && !g_term) tgc_sleep_ms(25);
-    if (tgc_exists(req)) {
-        unlink(req);
+    if (unlink(req) == 0) {             /* still ours, untaken: withdrawn */
         set_msg(r, tinkerglass_control_v1_Code_CODE_NO_UI,
                 "the goggles' menu did not take the request: is the modded UI running (start the mods)?");
         goto out;

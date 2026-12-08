@@ -329,8 +329,10 @@ function withMenu(...mods: Manifest[]) {
   mkdirSync(join(r, "data/vendor/tinkerglass/run/menu"));
   return r;
 }
-const launchReq = (r: string) => join(r, "data/vendor/tinkerglass/run/menu/launch.req");
-const launched = (r: string) => readFileSync(launchReq(r), "utf8");
+const menuDir = (r: string) => join(r, "data/vendor/tinkerglass/run/menu");
+/** core.menu's requests (device/sdk/tg_request.h), their lines in name order */
+const launched = (r: string) => readdirSync(menuDir(r)).filter((f) => f.startsWith("launch-")).sort()
+  .map((f) => readFileSync(join(menuDir(r), f), "utf8")).join("");
 const runDir = (r: string, id: string) => {
   const d = join(r, "data/vendor/tinkerglass/run", id);
   mkdirSync(d, { recursive: true });
@@ -383,7 +385,7 @@ test("Home shows only what the mods declare, read-only: cards, status rows in or
   assert.deepEqual(s.live.map((l) => [l.label, l.value, l.dot]), [["Stream", "Off", DOT.GREY]]);
   assert.ok(s.items.every((i) => !i.sel), "nothing on Home takes the keys");
   run(r, "RIGHT,OK,RIGHT,LEFT,BACK,BACK");
-  assert.ok(!existsSync(launchReq(r)), "no key on Home starts anything");
+  assert.equal(launched(r), "", "no key on Home starts anything");
 });
 
 test("a live status fills the card, the row, the footer and the devices; a dead writer is idle again", () => {
@@ -459,40 +461,53 @@ test("Apps lists as many entries as core.menu holds: none is left without a laun
   assert.equal(launched(r), `many.${n - 1}\n`);
 });
 
-test("a launch request is never replaced before core.menu takes it", () => {
+test("requests never replace each other: two actions, two requests", () => {
   const tools = validateManifest({
     schema: 2, id: "tools", name: "Tools", version: "1", summary: "s", build: { bins: { tool: { src: ["t.c"] } } },
     menu: [{ label: "Sync", run: "tool", kind: "action" }, { label: "Clean", run: "tool", kind: "action" }],
   });
   const r = withMenu(tools);
   const s = screens(r, `${APPS},OK,DOWN,OK,BACK,BACK`);
-  assert.equal(launched(r), "tools.0\n", "the first request is still there, whole");
-  assert.deepEqual(s.map((x) => x.note).filter(Boolean), ["Not started"], "the second says it was not sent");
-  assert.deepEqual(readdirSync(join(r, "data/vendor/tinkerglass/run/menu")), ["launch.req"], "no side file left");
-  rmSync(launchReq(r));
-  run(r, `${APPS},DOWN,OK`);
-  assert.equal(launched(r), "tools.1\n", "once taken, the next one goes in");
+  assert.equal(launched(r), "tools.0\ntools.1\n");
+  assert.deepEqual(s.map((x) => x.note).filter(Boolean), []);
+  assert.ok(readdirSync(menuDir(r)).every((f) => f.startsWith("launch-settings-")), "nothing half-written left");
 });
 
-test("an app whose request cannot go keeps the console open, to try again", () => {
+test("an app whose request cannot be written keeps the console open, to try again", () => {
   const r = withMenu();
-  writeFileSync(launchReq(r), "stream.0\n");   // an earlier one no menu takes here
+  rmSync(menuDir(r), { recursive: true });
   const s = screens(r, `${APPS},OK,BACK,BACK`);
-  assert.equal(launched(r), "stream.0\n");
   assert.deepEqual(s.map((x) => x.note).filter(Boolean), ["Not started"]);
   assert.deepEqual([s.at(-1)!.title, s.at(-1)!.content], ["Apps", false], "still open: the first Back went to the rail");
-  rmSync(launchReq(r));
+  mkdirSync(menuDir(r));
   run(r, `${APPS},OK`);
-  assert.equal(launched(r), "pcdisplay.0\n", "once it is taken, OK again starts it");
+  assert.equal(launched(r), "pcdisplay.0\n", "OK again starts it");
 });
 
-test("an app opened after a change that needs a reload goes with the reload request", () => {
+// Settings, Background (after Stream), a new picture, Back applies it (the reload comes at closing), Apps
+const APPLIED_APPS = "DOWN,DOWN,OK,DOWN,OK,RIGHT,BACK,BACK,UP,OK";
+
+test("after a change that needs a reload, what Apps starts goes to the next UI, with the reload", () => {
   const r = withMenu();
-  // Settings, Background (after Stream), a new picture, Back applies it; then Apps, PC Display
-  run(r, "DOWN,DOWN,OK,DOWN,OK,RIGHT,BACK,BACK,UP,OK,OK");
+  const s = screens(r, `${APPLIED_APPS},DOWN,OK,UP,OK`);   // Stream's switch, then PC Display
   assert.equal(conf(r), "picture=Aurora\n");
-  assert.equal(readFileSync(join(r, "data/vendor/tinkerglass/run/reload.req"), "utf8"), "settings\nlaunch pcdisplay.0\n");
-  assert.ok(!existsSync(launchReq(r)), "not to the menu of the UI the reload stops");
+  assert.equal(of(s.at(-1)!, K.TOGGLE)[0].detail, "After applying", "the switch says when");
+  const runRoot = join(r, "data/vendor/tinkerglass/run");
+  assert.equal(readFileSync(join(runRoot, "reload.req"), "utf8"), "settings\n");
+  const after = readdirSync(runRoot).filter((f) => f.startsWith("launch.after-"));
+  assert.equal(after.length, 1);
+  assert.equal(readFileSync(join(runRoot, after[0]), "utf8"), "stream.0\npcdisplay.0\n");
+  assert.equal(launched(r), "", "nothing to the menu of the UI the reload stops");
+});
+
+test("a reload that cannot be prepared keeps the console open and hands nothing on", () => {
+  const r = withMenu();
+  const runRoot = join(r, "data/vendor/tinkerglass/run");
+  mkdirSync(join(runRoot, ".reload.req"));   // a directory where the request is prepared: the write fails
+  const s = screens(r, `${APPLIED_APPS},OK,BACK,BACK`);
+  assert.deepEqual(s.map((x) => x.note).filter(Boolean), ["Applied", "Not applied", "Not applied"], "for the app, then for Back on the rail");
+  assert.ok(!existsSync(join(runRoot, "reload.req")));
+  assert.deepEqual(readdirSync(runRoot).filter((f) => f.includes("launch.after-")), [], "nothing for the next UI either");
 });
 
 test("keys: the rail and the content stop at their ends; Right or OK enters, Left or Back leaves, Back on the rail closes", () => {

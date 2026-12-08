@@ -24,7 +24,7 @@ export function genHeader(): string {
   ];
   for (const [k, v] of Object.entries(device.paths)) L.push(`#define TG_PATH_${up(k)} ${str(v)}`);
   L.push("");
-  for (const [k, v] of Object.entries(device.files)) L.push(`#define TG_FILE_${up(k)} ${str(v)}`);
+  for (const [k, v] of Object.entries(device.files)) if (!k.startsWith("$")) L.push(`#define TG_FILE_${up(k)} ${str(v)}`);
   L.push("");
   for (const [k, v] of Object.entries(device.labels)) L.push(`#define TG_LABEL_${up(k)} ${str(v)}`);
   L.push("");
