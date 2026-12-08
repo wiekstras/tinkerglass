@@ -18,7 +18,7 @@
 #define C_MUTED      0xffa3b5b7u
 #define C_ACCENT     0xff5fd4c4u
 #define C_ACCENT_INK 0xff062320u
-#define C_ACCENT_BACK 0x735fd4c4u   /* the accent at 45 %: the mark's back lens */
+#define C_MARK_END   0xff5ab4f0u   /* the mark's gradient runs from the accent to this */
 #define C_OFF        0xff3a4b4eu
 #define C_DANGER     0xffff6b6bu
 #define C_FAIL       0xffe5534bu   /* the pill of a note that reports a failure */
@@ -243,6 +243,44 @@ static int text_fit(tg_ui *ui, int font, int x, int y, const char *s, int max_w,
 
 /* ---- screens ----------------------------------------------------------- */
 
+/* The mark of docs/images/mark.svg, its front lens `size` px wide at (x, y); the back lens lies
+ * 132/248 of that to the right. The back ring is drawn last, at 45 %, so it shows over the front
+ * one where they cross, as in the SVG. The rings' gradient runs corner to corner of the ring's
+ * 208-unit box (the SVG's objectBoundingBox), 248 units with the stroke. */
+static uint32_t mark_color(float t) {
+    uint32_t c = 0;
+    for (int sh = 0; sh < 24; sh += 8) {
+        float a = (C_ACCENT >> sh) & 255, b = (C_MARK_END >> sh) & 255;
+        c |= (uint32_t)(a + (b - a) * t + 0.5f) << sh;
+    }
+    return 0xff000000u | c;
+}
+
+static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+
+static void mark_lens(tg_ui *ui, float cx, float cy, float u, int ring_only, unsigned alpha) {
+    int x0 = (int)(cx - 124 * u) - 1, x1 = (int)(cx + 124 * u) + 2;
+    int y0 = (int)(cy - 124 * u) - 1, y1 = (int)(cy + 124 * u) + 2;
+    for (int py = y0; py < y1; py++) {
+        if (py < 0 || py >= TG_UI_H) continue;
+        for (int px = x0; px < x1; px++) {
+            if (px < 0 || px >= TG_UI_W) continue;
+            float dx = px + 0.5f - cx, dy = py + 0.5f - cy, d = sqrtf(dx * dx + dy * dy);
+            float ring = clamp01(0.5f + 20 * u - fabsf(d - 104 * u));
+            float t = clamp01(((dx + 104 * u) + (dy + 104 * u)) / (416 * u));
+            if (ring > 0) blend(&ui->px[(size_t)py * TG_UI_W + px], (mark_color(t) & 0xffffffu) | alpha << 24, (unsigned)(ring * 255));
+            float dot = ring_only ? 0 : clamp01(0.5f + 38 * u - d);
+            if (dot > 0) blend(&ui->px[(size_t)py * TG_UI_W + px], C_ACCENT, (unsigned)(dot * 255));
+        }
+    }
+}
+
+static void brand_mark(tg_ui *ui, int x, int y, int size) {
+    float u = size / 248.0f, cy = y + size / 2.0f;
+    mark_lens(ui, x + size / 2.0f, cy, u, 0, 255);
+    mark_lens(ui, x + size / 2.0f + 132 * u, cy, u, 1, 115);
+}
+
 #define PANEL_X 400
 #define PANEL_W 1120
 
@@ -259,12 +297,8 @@ void tg_ui_message(tg_ui *ui, const char *title, const char *text) {
     } else {
         tg_ui_gradient(ui, C_BG_TOP, C_BG_BOTTOM);
     }
-    /* brand mark: the two lenses of docs/images/mark.svg at 56 px, the back one at 45 %
-     * (drawn first: where they overlap the front lens wins, as in the SVG) */
     int bx = PANEL_X, by = 150;
-    tg_ui_outline(ui, bx + 30, by + 4, 56, 56, 28, 9, C_ACCENT_BACK);
-    tg_ui_outline(ui, bx, by + 4, 56, 56, 28, 9, C_ACCENT);
-    tg_ui_rect(ui, bx + 19, by + 23, 18, 18, 9, C_ACCENT);
+    brand_mark(ui, bx, by + 4, 56);
     text_fit(ui, TG_FONT_TITLE, bx + 114, by - 2, title, PANEL_W - 114, C_TEXT);
     if (text) text_fit(ui, TG_FONT_BODY, PANEL_X, by + 110, text, PANEL_W, C_MUTED);
 }
@@ -776,11 +810,9 @@ void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s) {
 
     tg_ui_rect(ui, rail.x, rail.y, rail.w, rail.h, 28, C_RAIL);
     tg_ui_outline(ui, rail.x, rail.y, rail.w, rail.h, 28, 1, C_LINE);
-    int bx = rail.x + 22, by = rail.y + 18, bs = 32;
-    tg_ui_outline(ui, bx + 18, by + 3, bs - 8, bs - 8, (bs - 8) / 2, 5, C_ACCENT_BACK);
-    tg_ui_outline(ui, bx, by + 3, bs - 8, bs - 8, (bs - 8) / 2, 5, C_ACCENT);
-    tg_ui_rect(ui, bx + 9, by + 13, 11, 11, 5, C_ACCENT);
-    tg_ui_text(ui, TG_FONT_STRONG, bx + 46, by - 2, "Tinkerglass", C_TEXT);
+    int bx = rail.x + 22, by = rail.y + 18;
+    brand_mark(ui, bx, by + 1, 34);
+    tg_ui_text(ui, TG_FONT_STRONG, bx + 64, by - 2, "tinkerglass", C_TEXT);
     tg_ui_rect(ui, rail.x + 22, rail.y + 74, rail.w - 44, 1, 0, C_LINE);
     for (int i = 0; i < s->ntabs && i < 8; i++) {
         pb t = { rail.x + 12, rail.y + 92 + i * (TAB_H + TAB_GAP), rail.w - 24, TAB_H };
@@ -840,7 +872,8 @@ void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s) {
     }
     char line[400];
     if (s->focus == 0) {
-        snprintf(line, sizeof line, "UP/DOWN  categories   ·   OK  open   ·   Back  close");
+        int enter = tg_ui_move(s->items, s->n, 0, 0) >= 0;
+        snprintf(line, sizeof line, "UP/DOWN  categories   ·   %sBack  close", enter ? "OK  open   ·   " : "");
     } else {
         const char *k = sel >= 0 && sel < s->n ? pane_keys(&s->items[sel]) : NULL;
         if (k && s->hint && *s->hint) snprintf(line, sizeof line, "%s   ·   %s", k, s->hint);

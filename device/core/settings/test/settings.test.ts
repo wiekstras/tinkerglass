@@ -96,6 +96,12 @@ test("schema lines come from mod.json config (strings too, for the readers; the 
     "live\tbackground\tscreensaver\n");
 });
 
+test("the Settings list shows each mod's current values, not how many settings it has", () => {
+  const rows = of(last(root(), RAIL), K.SUBMENU);
+  assert.deepEqual(rows.map((i) => [i.label, i.value]), [["Background", ""]]);
+  assert.match(rows[0].detail, /^Background /);
+});
+
 test("Left/Right stage choices, Back applies in one press, other lines kept, reload requested", () => {
   const r = root("enabled=1\nlegacy=x\n");
   const dir = mkdtempSync(join(TMP, "frames-"));
@@ -269,7 +275,17 @@ test("two options are a choice: left/right steps it, OK also steps forward", () 
   assert.equal(conf(r2, "duo"), "side=Right\n");
 });
 
-test("Stop mods asks first: Back keeps them running, OK stops them", () => {
+test("System: every action says what it does, and every row is red", () => {
+  const r = root();
+  assert.deepEqual(last(r, SYSTEM).items.map((i) => i.label),
+    ["Reboot goggles", "Stop Tinkerglass until reboot", "Turn off Tinkerglass permanently"]);
+  const dir = mkdtempSync(join(TMP, "frames-"));
+  run(r, SYSTEM, join(dir, "f-%02d.ppm"));
+  // row 0 has the focus; rows 1 and 2 are the ones that were not red
+  for (const y of [327, 433]) assert.ok(count(lastFrame(dir, "f-"), 700, y, 1500, y + 96, [0xff, 0x6b, 0x6b]) > 50, `row at ${y}`);
+});
+
+test("Stop asks first: Back keeps the mods running, OK stops them", () => {
   const stop = (r: string) => existsSync(join(r, "data/vendor/tinkerglass/run/stop.req"));
   const r = root();
   run(r, `${SYSTEM},DOWN,OK,BACK,BACK`);
@@ -550,8 +566,18 @@ test("keys: the rail and the content stop at their ends; Right or OK enters, Lef
   const down = last(r, `${APPS},DOWN,DOWN,DOWN`);
   assert.equal(down.items.find((i) => i.sel)?.label, "Stream", "Down at the last row stays there");
   assert.equal(last(r, "BACK,OK").title, "Home", "Back on the rail closes: the OK after it is never read");
-  assert.deepEqual(screens(root(), "OK,DOWN,BACK,BACK").map((s) => [s.title, s.content]),
-    [["Home", false], ["Home", true], ["Home", true], ["Home", false]], "even a read-only page can be entered and left");
+});
+
+test("a page with nothing to select is not entered: Home without errors, an empty Apps", () => {
+  const r = withMenu();
+  assert.deepEqual(screens(r, "OK,RIGHT,DOWN").map((s) => [s.title, s.content]),
+    [["Home", false], ["Home", false], ["Home", false], ["Apps", false]], "OK and Right do nothing on Home");
+  const none = withMenu(background);
+  assert.deepEqual(screens(none, "DOWN,OK").map((s) => [s.title, s.content]), [["Home", false], ["Apps", false], ["Apps", false]], "an empty Apps stays on the rail");
+  const log = join(r, "data/vendor/tinkerglass/log/tinkerglass.log");
+  writeFileSync(log, "2026-12-06T05:30:02.000Z E menu[9] broke\n");
+  assert.deepEqual(screens(r, "OK,BACK").map((s) => [s.title, s.content]),
+    [["Home", false], ["Home", true], ["Home", false]], "with an error to open Home is entered");
 });
 
 test("a live setting is saved as it changes, before the page is left", () => {
@@ -574,6 +600,18 @@ const lastFrame = (dir: string, prefix: string) => {
   const names = readdirSync(dir).filter((f) => f.startsWith(prefix)).sort();
   return join(dir, names[names.length - 1]);
 };
+
+test("the rail's mark is the SVG's: two lenses, the front one with a dot, a teal to blue gradient, the back one faded", () => {
+  const dir = mkdtempSync(join(TMP, "frames-"));
+  run(root(), "", join(dir, "f-%02d.ppm"));
+  const at = pixels(lastFrame(dir, "f-"));
+  assert.deepEqual(at(405, 132), [0x5f, 0xd4, 0xc4], "the dot sits in the front lens's centre");
+  const [, topG] = at(394, 122), [, , lowB] = at(416, 143);
+  assert.ok(topG >= 0xc8, "the ring starts teal at its top left");
+  assert.ok(lowB >= 0xe0, "and ends blue at its bottom right");
+  const [, backG] = at(437, 132), [, frontG] = at(391, 132);
+  assert.ok(backG > 0x40 && backG < frontG - 40, "the back ring is the same colour at 45 %");
+});
 
 test("the rail previews a category while it has the keys, and Right opens it", () => {
   const r = withMenu();

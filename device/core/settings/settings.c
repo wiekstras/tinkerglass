@@ -517,14 +517,14 @@ static void build_mods(frame_t *f) {
     if (!g_nmods) add(f, (tg_ui_item){ .label = "No settings", .kind = TG_ITEM_NOTE });
     for (int i = 0; i < g_nmods; i++) {
         modset_t *m = &g_mods[i];
-        add(f, (tg_ui_item){ .label = m->name, .detail = mod_preview(m), .value = strf("%d", m->nf), .kind = TG_ITEM_SUBMENU });
+        add(f, (tg_ui_item){ .label = m->name, .detail = mod_preview(m), .kind = TG_ITEM_SUBMENU });
     }
 }
 
 static const struct { const char *label, *question, *consequence, *ok; int danger; } actions[] = {
     { "Reboot goggles", "Reboot the goggles?", "The mods start again after the reboot.", "Reboot", 1 },
-    { "Stop mods", "Stop the mods?", "Until the next power-on. Settings stay.", "Stop", 0 },
-    { "Turn tinkerglass off", "Turn tinkerglass off?", "Also at power-on, until you turn it on from the PC.", "Turn off", 1 },
+    { "Stop Tinkerglass until reboot", "Stop Tinkerglass?", "The mods stop now and start again after the next reboot. Settings stay.", "Stop", 0 },
+    { "Turn off Tinkerglass permanently", "Turn off Tinkerglass?", "It stays off after reboots, until you turn it on from the PC.", "Turn off", 1 },
 };
 
 static void build_page(frame_t *f, const modset_t *m) {
@@ -848,7 +848,7 @@ static void render(tg_ui *ui, console_t *c, frame_t *f) {
     case TAB_LOGS: build_logs(f); break;
     case TAB_SYSTEM:
         for (size_t i = 0; i < sizeof actions / sizeof actions[0]; i++)
-            add(f, (tg_ui_item){ .label = actions[i].label, .kind = TG_ITEM_ACTION, .danger = actions[i].danger });
+            add(f, (tg_ui_item){ .label = actions[i].label, .kind = TG_ITEM_ACTION, .danger = 1 });
         break;
     }
     restore_selection(c, f);
@@ -929,7 +929,7 @@ static int handle_key(tg_ui *ui, console_t *c, const frame_t *f, int key) {
         if (key == TG_UI_UP && c->tab > 0) c->tab--;
         if (key == TG_UI_DOWN && c->tab + 1 < NTABS) c->tab++;
         if (c->tab != was && g_jump.ino) { g_jump.ino = 0; g_view_dirty = 1; }
-        if (key == TG_UI_RIGHT || key == TG_UI_OK) c->content = 1;
+        if ((key == TG_UI_RIGHT || key == TG_UI_OK) && tg_ui_move(f->it, f->n, 0, 0) >= 0) c->content = 1;
         return key == TG_UI_BACK;
     }
     int *sel = selection(c);
