@@ -120,13 +120,13 @@ static void clear_run(void) {
     static const char *files[] = { TG_FILE_HEALTH, TG_FILE_BREADCRUMB, TG_FILE_CRASH, TG_FILE_SESSION,
                                    TG_FILE_RESTART_REQ, TG_FILE_RELOAD_REQ, TG_FILE_POWER_REQ, TG_FILE_GUI_HIDE,
                                    TG_FILE_GUI_HIDDEN, TG_FILE_UI_BUSY, TG_FILE_SCREENCAP_REQ, TG_FILE_SCREENCAP };
+    char p[TGC_PATH_MAX];
     for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
-        char p[TGC_PATH_MAX];
         runf(p, sizeof p, files[i]);
         unlink(p);
     }
-    after_t stale = {0};
-    take_after(&stale, "start");    /* handed on to a session that ended before its reload */
+    runf(p, sizeof p, TG_FILE_LAUNCH_AFTER);
+    tg_request_drop(p);    /* handed on to a session that ended before its reload */
 }
 
 static void clear_child_files(void) {
@@ -728,8 +728,6 @@ int cmd_session(int boot, int detach) {
         runf(p, sizeof p, TG_FILE_SWITCH_REQ);
         if (tgc_exists(p)) {
             unlink(p);
-            if (after.n) tgc_log('W', "tgd", "%s: switch: %d app(s) for after the reload not started", mode, after.n);
-            after.n = 0;              /* their ids name the old version's entries */
             idx_t nx;
             char nreal[PATH_MAX];
             int nexp = 0;
@@ -752,6 +750,14 @@ int cmd_session(int boot, int detach) {
             cores_term(&cores);
             kill_child(child);
             cores_finish(&cores);
+            /* What the old version's writers left for its next UI names its entries: dropped
+             * once they all stopped, a console's last publish included. */
+            if (after.n) tgc_log('W', "tgd", "%s: switch: %d app(s) for after the reload not started", mode, after.n);
+            after.n = 0;
+            runf(p, sizeof p, TG_FILE_LAUNCH_AFTER);
+            tg_request_drop(p);
+            runf(p, sizeof p, TG_FILE_RELOAD_REQ);
+            unlink(p);
             if (boot) {
                 /* the boot itself went fine; what follows is a host's update */
                 if (boot_ok_at || !healthy) {

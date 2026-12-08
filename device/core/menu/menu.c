@@ -275,13 +275,12 @@ static void launch_request(char *line) {
     launch(&c);
 }
 
-/* stale: requests from before this UI, dropped unread */
-static void take_requests(int stale) {
+static void take_requests(void) {
     char paths[TG_REQUEST_MAX][TG_REQUEST_PATH];
     int n = tg_request_list(g_launch, paths, TG_REQUEST_MAX);
     for (int i = 0; i < n; i++) {
         char line[512];
-        if (tg_request_take(paths[i], line, sizeof line) > 0 && !stale) launch_request(line);
+        if (tg_request_take(paths[i], line, sizeof line) > 0) launch_request(line);
     }
 }
 
@@ -289,7 +288,7 @@ static void *launch_worker(void *arg) {
     (void)arg;
     for (;;) {
         usleep(100 * 1000);
-        take_requests(0);
+        take_requests();
     }
     return NULL;
 }
@@ -460,7 +459,7 @@ int tg_mod_init(const tg_host *host) {
         /* `run` is this module's run dir (run/menu/); the contract's name is relative to run/
          * and starts with "menu/" */
         snprintf(g_launch, sizeof g_launch, "%s/%s", run, strchr(TG_FILE_LAUNCH, '/') + 1);
-        take_requests(1);
+        tg_request_drop(g_launch);   /* requests from before this UI */
         pthread_t t;
         pthread_attr_t a;
         pthread_attr_init(&a);

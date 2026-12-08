@@ -6,7 +6,7 @@
  *   put <line>    a writer's request
  *   race <line>   a writer's request, left while the next take reads one
  *   take          one turn of the worker; "taken"
- *   stale         the turn at the UI's start, which drops what is there unread; "taken"
+ *   stale         what the UI's start does: drop all there is, unread; "taken"
  * SPDX-License-Identifier: AGPL-3.0-or-later */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -83,7 +83,8 @@ int main(int argc, char **argv) {
         } else if (!strncmp(line, "put ", 4)) put(line + 4);
         else if (!strncmp(line, "race ", 5)) snprintf(g_race, sizeof g_race, "%s", line + 5);
         else if (!strcmp(line, "take") || !strcmp(line, "stale")) {
-            take_requests(!strcmp(line, "stale"));
+            if (!strcmp(line, "take")) take_requests();
+            else tg_request_drop(g_launch);
             printf("taken\n");
         }
         fflush(stdout);

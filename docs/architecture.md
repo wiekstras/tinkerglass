@@ -186,8 +186,10 @@ stock UI: about 13–15 s per update. Now a running session switches in place: t
 and commits while the session runs (the commit writes the new version next to the running one
 and swaps `current`; the running UI keeps its mapped files), then writes `run/switch.req`.
 `tgd` loads the new version (index, preload, hub), stops the menu's apps, the hub and the
-modded UI (which is past its settle time), and starts the new version's UI at once, with no
-stock UI in between. Health, finalize and rollback work as for a start. Not switched in place:
+modded UI (which is past its settle time), drops what the old version left for its next UI
+(`run/launch.after-*`, whose ids name the old version's entries, and `run/reload.req`), and
+starts the new version's UI at once, with no stock UI in between; the new UI's core.menu drops
+every launch request from before it. Health, finalize and rollback work as for a start. Not switched in place:
 a move between RAM and `/vendor` (the commit stops the session then), and a new `tgd` (the
 running one stays until the next start), so those stop and start as before. A boot session
 that is healthy but not yet stable counts as a good boot when it switches. Restarting a running

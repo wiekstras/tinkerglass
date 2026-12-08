@@ -6,7 +6,7 @@
  * it into place; tg_request_put does both. The request is taken once its file is gone; a writer
  * that gives up unlinks its own file, and only that one.
  * Reader: tg_request_list finds the published ones, tg_request_take claims one by renaming exactly
- * that file away (to ".taken-<name>") before reading it.
+ * that file away (to ".taken-<name>") before reading it; tg_request_drop discards all of them.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -101,6 +101,21 @@ static inline long tg_request_take(const char *path, char *buf, size_t cap) {
     if (n < 0) return -1;
     buf[n] = 0;
     return n;
+}
+
+/* Take every published request unread: they were meant for a reader that is gone. Batch after
+ * batch while one takes anything (a request that cannot be renamed away stays listed). */
+static inline void tg_request_drop(const char *prefix) {
+    char paths[TG_REQUEST_MAX][TG_REQUEST_PATH], taken[TG_REQUEST_PATH];
+    for (int moved = 1; moved;) {
+        int n = tg_request_list(prefix, paths, TG_REQUEST_MAX);
+        moved = 0;
+        for (int i = 0; i < n; i++)
+            if (tg_request_aside(paths[i], ".taken-", taken, sizeof taken) == 0 && rename(paths[i], taken) == 0) {
+                unlink(taken);
+                moved = 1;
+            }
+    }
 }
 
 #endif

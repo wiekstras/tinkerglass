@@ -58,10 +58,10 @@ test("requests from several writers at once: each started once", async () => {
   assert.deepEqual(left(), []);
 });
 
-test("a new UI drops the requests from before it, unread, and leaves a writer's unpublished one alone", async () => {
+test("a new UI drops every request from before it, unread, and leaves a writer's unpublished one alone", async () => {
   const { dir, drive, started, left } = setup();
   writeFileSync(join(dir, ".launch-host-1-1"), "demo.0 aside\n");
-  drive("put demo.0 old", "stale");
+  drive(...Array.from({ length: 20 }, (_, i) => `put demo.0 old${i}`), "stale");   // more than one batch
   assert.deepEqual(left(), [".launch-host-1-1"]);
   await sleep(100);
   assert.deepEqual(started(), [], "never started");
