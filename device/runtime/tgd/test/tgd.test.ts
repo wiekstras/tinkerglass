@@ -202,6 +202,18 @@ describe("commit", () => {
       assert.deepEqual(tgd(r, "status").other_versions, [a.dir]);
     } finally { tgd(r, "stop"); await exited(worker); }
   });
+
+  test("settle does not credit a dead supervisor's report during a session lock probe", async () => {
+    const r = makeRoot(), b = tgd(r, "commit", stage(r)), run = join(r.dir, "data/vendor/tinkerglass/run");
+    const dead = spawnSync("true").pid, ready = join(r.dir, "locked"), release = join(r.dir, "release");
+    writeFileSync(join(run, "session"), `mode=start tgd=${dead} ui=${dead} started=1 healthy=1 dir=${b.dir}\n`);
+    const probe = spawn("flock", [join(run, "session.lock"), "sh", "-c", ': > "$1"; while [ ! -e "$2" ]; do sleep 0.05; done', "sh", ready, release], { stdio: "ignore" });
+    try {
+      await until(() => existsSync(ready));
+      assert.equal(tgd(r, "settle", String(b.dir), String(b.install_id), "arm").ok, false);
+      assert.equal(tgd(r, "status").armed, false);
+    } finally { writeFileSync(release, ""); await exited(probe); }
+  });
   test("two same-content commits cannot settle or revert on each other's behalf", async () => {
     const r = makeRoot();
     const a = tgd(r, "commit", stage(r, { version: "0.1.0" }));

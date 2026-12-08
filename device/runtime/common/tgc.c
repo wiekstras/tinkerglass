@@ -182,7 +182,7 @@ int tgc_session_running(void) {
     tgc_join(p, sizeof p, TG_PATH_RUN, "session.lock");
     int fd = open(p, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
-    int running = flock(fd, LOCK_EX | LOCK_NB) < 0 && errno == EWOULDBLOCK;
+    int running = flock(fd, LOCK_SH | LOCK_NB) < 0 && errno == EWOULDBLOCK;
     close(fd);
     return running;
 }

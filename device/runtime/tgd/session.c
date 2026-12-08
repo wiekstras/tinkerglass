@@ -381,9 +381,12 @@ static void write_session(const char *mode, pid_t tgd, pid_t ui, int64_t started
 
 int tgd_session_healthy(const char *dir) {
     char p[TGC_PATH_MAX], line[256], suffix[128];
+    int supervisor, ui;
     runf(p, sizeof p, TG_FILE_SESSION);
     snprintf(suffix, sizeof suffix, " healthy=1 dir=%s\n", dir);
-    return tgc_session_running() && tgc_read(p, line, sizeof line) > 0 && strstr(line, suffix);
+    return tgc_session_running() && tgc_read(p, line, sizeof line) > 0 && strstr(line, suffix) &&
+           sscanf(line, "mode=%*s tgd=%d ui=%d", &supervisor, &ui) == 2 && supervisor > 1 && ui > 1 &&
+           !is_zombie(supervisor) && !is_zombie(ui);
 }
 
 static long field(const char *s, const char *key) {
