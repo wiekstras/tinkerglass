@@ -3,7 +3,7 @@
   "id": "core.settings",
   "name": "Settings",
   "version": "1.2.0",
-  "summary": "The goggles' settings screen for every installed mod (More → tinkerglass settings).",
+  "summary": "The goggles' console for every installed mod: its apps, settings and status (More → Tinkerglass).",
   "license": "AGPL-3.0-or-later",
   "build": { "bins": { "tinkerglass_settings": { "src": ["settings.c"], "use": ["ui"] } } },
   "assets": ["assets/settings-icon.rgba"],

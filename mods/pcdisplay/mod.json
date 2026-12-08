@@ -4,7 +4,7 @@
   "name": "PC Display",
   "version": "0.5.0",
   "summary": "Use the goggles as a PC monitor over USB, with head tracking.",
-  "description": "Shows an H.264/HEVC stream from the PC on the goggles' video plane with hardware decoding, and sends the head orientation back. Start it from More → PC Display, then connect from the web app or eyepiece-pc.",
+  "description": "Shows an H.264/HEVC stream from the PC on the goggles' video plane with hardware decoding, and sends the head orientation back. Start it from More → Tinkerglass → Apps → PC Display, then connect from the web app or eyepiece-pc.",
   "authors": ["Zuim"],
   "license": "AGPL-3.0-or-later",
   "links": {

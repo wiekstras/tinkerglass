@@ -84,7 +84,10 @@ folders drop the prefix (`core.hub` → `run/hub/`), and their menu entries stay
   `priority` (lower = higher up). `kind` says how:
   `app` (default) is a row with `›` that starts the program and closes the console (the program
   shows its own screen); `toggle` is a switch that starts the program and stays, on while the pid
-  in the run-root file `state` (e.g. `my_mod/tool.pid`, the pid alone or a `pid=` line) lives;
+  in the run-root file `state` (e.g. `my_mod/tool.pid`, the pid alone or a `pid=` line) lives.
+  Both directions run the same program with the same `args`: it reads `state` itself, stops the
+  running one when it is on, starts otherwise, and writes or removes `state` to match (the switch
+  follows `state`, not the press);
   `action` is a button that starts the program; `hidden` is not listed (for launch requests from
   `tg` or the app).
 - Menu entries start `mods/<id>/bin/<run>` with fork/exec (no shell), in their own session,

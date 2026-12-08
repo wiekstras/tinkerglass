@@ -830,6 +830,14 @@ static uint32_t configure(const eyepiece_rpc_v1_Configure *request, int pane_sup
     return status;
 }
 
+/* Home's PC Display row (mod.json home, tg_status.h): Ready while the bridge waits, Serving while a PC is connected */
+static void status_write(int serving) {
+    char text[160];
+    snprintf(text, sizeof text, "pid=%d\ntone=%s\nvalue=%s\nshort=%s\nglyph=display\n", (int)getpid(),
+             serving ? "green" : "blue", serving ? "Serving a PC over USB" : "Ready, no PC connected", serving ? "PC" : "Ready");
+    if (tg_status_store(tmp_path(TG_HOME_STATUS), text) < 0) vlog("cannot write the status: %s", strerror(errno));
+}
+
 static void serve_client(int fd, int usb_bulk) {
     int one = 1;
     if (!usb_bulk) setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
@@ -866,6 +874,7 @@ static void serve_client(int fd, int usb_bulk) {
                        (uint8_t)(opt_video && !opt_null_dec ? 2 : 0), g_ht_flags, caps };
     tx(&info);
     vlog("client connected");
+    status_write(1);
 
     uint64_t frames = 0, bytes = 0, t_stat = now_us();
     int configured = 0;              /* this connection has an acknowledged Configure */
@@ -1025,6 +1034,7 @@ static void serve_client(int fd, int usb_bulk) {
     q_clear_locked();
     pthread_mutex_unlock(&g_q_mu);
     vlog("client disconnected");
+    if (!g_exit) status_write(0);
     if (!opt_once) show_waiting();       /* menu-launched bridge keeps running */
 }
 
@@ -1087,10 +1097,7 @@ static void ready_write(void) {
         vlog("cannot write %s: %s", g_ready_path, strerror(errno));
         if (fd >= 0) unlink(tmp);
     }
-    /* Home's PC Display row (mod.json home, tg_status.h) */
-    char text[160];
-    snprintf(text, sizeof text, "pid=%d\ntone=green\nvalue=Serving a PC over USB\nshort=PC\nglyph=display\n", (int)getpid());
-    if (tg_status_store(tmp_path(TG_HOME_STATUS), text) < 0) vlog("cannot write the status: %s", strerror(errno));
+    status_write(0);
 }
 static void ready_remove(void) {
     if (!g_ready_path[0]) return;
