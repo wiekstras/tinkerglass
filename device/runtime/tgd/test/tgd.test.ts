@@ -127,6 +127,14 @@ const exited = (c: ChildProcess) => new Promise<number | null>((res) => {
   if (c.exitCode !== null) res(c.exitCode); else c.on("exit", (code) => res(code));
 });
 
+async function withHealthy(r: Root, check: () => void) {
+  const worker = session(r, "start");
+  try {
+    await until(() => read(r, "data/vendor/tinkerglass/run/session").includes("healthy=1"));
+    check();
+  } finally { tgd(r, "stop"); await exited(worker); }
+}
+
 function installArmed(r: Root) {
   assert.equal(tgd(r, "commit", stage(r)).ok, true);
   assert.equal(tgd(r, "arm").ok, true);
@@ -150,7 +158,51 @@ function memWord(r: Root, at: number): number {
 // ---- install transaction -------------------------------------------------------
 
 describe("commit", () => {
-  test("two same-content commits cannot settle or revert on each other's behalf", () => {
+  test("an identical pending update returns its idle rollback target to the second installer", async () => {
+    const r = makeRoot();
+    const a = tgd(r, "commit", stage(r)).dir;
+    const b = tgd(r, "commit", stage(r, { version: "0.2.0" }));
+    const ram = tgd(r, "commit", stage(r, { version: "0.3.0" }), "--ram");
+    assert.equal(ram.ok, false, "a RAM try cannot erase the pending real rollback receipt");
+    const retry = tgd(r, "commit", stage(r, { version: "0.2.0" }));
+    assert.equal(retry.previous, a);
+    assert.equal(tgd(r, "revert", String(b.dir), String(b.install_id), String(a)).ok, false);
+    writeFileSync(join(r.dir, "ui.mode"), "silent");
+    assert.notEqual(await exited(session(r, "start")), 0);
+    assert.equal(tgd(r, "revert", String(retry.dir), String(retry.install_id), String(a)).current, a);
+  });
+
+  test("boot does not outwait the BACK window on a contended admission lock", async () => {
+    const r = makeRoot(), ready = join(r.dir, "locked"), release = join(r.dir, "release");
+    installArmed(r);
+    for (const f of readdirSync(join(r.dir, CACHE))) unlinkSync(join(r.dir, CACHE, f));
+    const holder = spawn("flock", [join(r.dir, "vendor"), "sh", "-c", ': > "$1"; while [ ! -e "$2" ]; do sleep 0.05; done', "sh", ready, release], { stdio: "ignore" });
+    let boot: ChildProcess | undefined;
+    try {
+      await until(() => existsSync(ready));
+      boot = session(r, "boot");
+      await until(() => boot!.exitCode !== null, 1500);
+      assert.equal(boot.exitCode, 0);
+      assert.equal(read(r, "ui.log"), "");
+      assert.equal(triggerPresent(r), false);
+    } finally {
+      if (boot?.exitCode === null) { boot.kill(); await exited(boot); }
+      writeFileSync(release, ""); await exited(holder);
+    }
+  });
+
+  test("settle refuses another version's healthy supervisor before retiring or arming", async () => {
+    const r = makeRoot(), a = tgd(r, "commit", stage(r));
+    const worker = session(r, "start");
+    try {
+      await until(() => read(r, "data/vendor/tinkerglass/run/session").includes("healthy=1"));
+      const b = tgd(r, "commit", stage(r, { version: "0.2.0" }));
+      assert.equal(tgd(r, "settle", String(b.dir), String(b.install_id), "arm").ok, false);
+      assert.equal(tgd(r, "status").armed, false);
+      assert.deepEqual(tgd(r, "status").other_versions, [a.dir]);
+    } finally { tgd(r, "stop"); await exited(worker); }
+  });
+  test("two same-content commits cannot settle or revert on each other's behalf", async () => {
     const r = makeRoot();
     const a = tgd(r, "commit", stage(r, { version: "0.1.0" }));
     const keep = openSync(join(r.dir, "vendor/tinkerglass", String(a.dir), "index"), "r");
@@ -161,9 +213,12 @@ describe("commit", () => {
       assert.notEqual(latest.install_id, first.install_id);
       const args = (c: typeof first) => [String(c.dir), String(c.install_id)];
       assert.equal(tgd(r, "revert", ...args(first), String(a.dir)).ok, false);
-      assert.equal(tgd(r, "settle", ...args(latest), "disarm").ok, true);
-      assert.equal(tgd(r, "settle", ...args(first), "arm").ok, false);
-      assert.equal(tgd(r, "status").armed, false);
+      await withHealthy(r, () => {
+        assert.equal(tgd(r, "settle", ...args(latest), "disarm").ok, true);
+        assert.equal(tgd(r, "settle", ...args(first), "arm").ok, false);
+        assert.equal(tgd(r, "status").armed, false);
+      });
+      assert.equal(tgd(r, "commit", stage(r, { version: "0.2.0" })).previous, null);
     } finally { closeSync(keep); }
   });
 
@@ -418,22 +473,24 @@ describe("commit", () => {
     assert.equal(readlinkSync(join(r.dir, "vendor/tinkerglass/current")), b);
   });
 
-  test("settle: bound to the install that asks, boot start included; a cleanup failure is a warning", () => {
+  test("settle: bound to the install that asks, boot start included; a cleanup failure is a warning", async () => {
     const r = makeRoot();
     const a = tgd(r, "commit", stage(r, { version: "0.1.0" })).dir;
     const b = tgd(r, "commit", stage(r, { version: "0.2.0" })).dir;
     const stale = tgd(r, "settle", String(a), installId(r), "arm");
     assert.match(String(stale.error), /a later install replaced it/);
     assert.equal(tgd(r, "status").armed, false, "boot start untouched");
-    const noBoot = tgd(withEnv(r, { TG_TEST_BOOT_ID: "not-an-id" }), "settle", String(b), installId(r), "arm");
-    assert.deepEqual([noBoot.ok, noBoot.cleanup, noBoot.boot], [true, "failed (see the log)", "armed"]);
-    assert.ok(existsSync(join(r.dir, "vendor/tinkerglass", String(a))));
-    assert.ok(vendorRo(r));
-    writeFileSync(join(r.dir, "mounts/ro-fail"), "");
-    const ro = tgd(r, "settle", String(b), installId(r), "disarm");
-    assert.equal(ro.ok, false);
-    assert.match(String(ro.error), /NOT read-only/);
-    assert.equal(tgd(r, "status").armed, true, "no boot start change after a hard failure");
+    await withHealthy(r, () => {
+      const noBoot = tgd(withEnv(r, { TG_TEST_BOOT_ID: "not-an-id" }), "settle", String(b), installId(r), "arm");
+      assert.deepEqual([noBoot.ok, noBoot.cleanup, noBoot.boot], [true, "failed (see the log)", "armed"]);
+      assert.ok(existsSync(join(r.dir, "vendor/tinkerglass", String(a))));
+      assert.ok(vendorRo(r));
+      writeFileSync(join(r.dir, "mounts/ro-fail"), "");
+      const ro = tgd(r, "settle", String(b), installId(r), "disarm");
+      assert.equal(ro.ok, false);
+      assert.match(String(ro.error), /NOT read-only/);
+      assert.equal(tgd(r, "status").armed, true, "no boot start change after a hard failure");
+    });
   });
 
   test("revert reports the swap even when the directory could not be synced", () => {

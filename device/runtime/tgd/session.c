@@ -371,12 +371,19 @@ static pid_t spawn_ui(const char *preload, int expected) {
     _exit(127);
 }
 
-static void write_session(const char *mode, pid_t tgd, pid_t ui, int64_t started, int healthy) {
-    char p[TGC_PATH_MAX], line[200];
+static void write_session(const char *mode, pid_t tgd, pid_t ui, int64_t started, int healthy, const char *real) {
+    char p[TGC_PATH_MAX], line[256];
     runf(p, sizeof p, TG_FILE_SESSION);
-    snprintf(line, sizeof line, "mode=%s tgd=%d ui=%d started=%lld healthy=%d\n", mode, (int)tgd, (int)ui,
-             (long long)started, healthy);
+    snprintf(line, sizeof line, "mode=%s tgd=%d ui=%d started=%lld healthy=%d dir=%s\n", mode, (int)tgd, (int)ui,
+             (long long)started, healthy, strrchr(real, '/') + 1);
     tgc_write_str(p, line);
+}
+
+int tgd_session_healthy(const char *dir) {
+    char p[TGC_PATH_MAX], line[256], suffix[128];
+    runf(p, sizeof p, TG_FILE_SESSION);
+    snprintf(suffix, sizeof suffix, " healthy=1 dir=%s\n", dir);
+    return tgc_session_running() && tgc_read(p, line, sizeof line) > 0 && strstr(line, suffix);
 }
 
 static long field(const char *s, const char *key) {
@@ -426,6 +433,9 @@ static char *load_version(const idx_t *x, int *expected, tgd_cores *cores, char 
     char cur[TGC_PATH_MAX];
     tgc_path(cur, sizeof cur, TG_PATH_CURRENT);
     if (!realpath(cur, real)) return NULL;
+    char dir[96];
+    idx_dirname(x, dir, sizeof dir);
+    if (strcmp(dir, strrchr(real, '/') + 1)) return NULL;
     size_t cap = (size_t)x->npreload * (TGC_PATH_MAX + 1) + 1;
     char *preload = calloc(1, cap);
     if (!preload) return NULL;
@@ -443,7 +453,8 @@ int cmd_session(int boot, int detach) {
     char p[TGC_PATH_MAX], err[300];
 
     if (detach && daemonize() < 0) return tgd_fail("cannot detach: %s", strerror(errno));
-    int admission = tgd_lock_vendor(1);
+    int admission = tgd_lock_vendor(LOCK_SH | (boot ? LOCK_NB : 0));
+    if (boot && admission < 0) { tgc_log('W', "tgd", "boot: install lock unavailable, leaving stock UI"); return 0; }
     if (admission < 0) return tgd_fail("cannot lock /vendor for session admission: %s", strerror(errno));
     signal(SIGTERM, on_term);
     signal(SIGINT, on_term);
@@ -519,6 +530,8 @@ int cmd_session(int boot, int detach) {
         if (boot) boot_trigger_ensure();    /* a manual session holds it, retry next boot */
         return boot ? 0 : tgd_fail("a session is already running");
     }
+    runf(p, sizeof p, TG_FILE_SESSION);
+    if (unlink(p) < 0 && errno != ENOENT) return tgd_fail("cannot clear the previous session report");
     /* A stop request from before the lock was ours is stale; from here on one is for this
      * session, also while it still decides or waits for the stock UI (clear_run keeps it). */
     runf(p, sizeof p, TG_FILE_STOP_REQ);
@@ -633,7 +646,7 @@ int cmd_session(int boot, int detach) {
     int64_t boot_ok_at = 0;
     pid_t child = spawn_ui(preload, expected);
     started = tgc_mono_ms();
-    write_session(mode, self, child, tgc_now_ms(), 0);
+    write_session(mode, self, child, tgc_now_ms(), 0, real);
     cores_poll(&cores);    /* hub and link after the UI: they never delay the UI's start */
     if (boot) usb_mode_start();   /* after every boot gate (BACK bypass included); detached */
 
@@ -724,6 +737,7 @@ int cmd_session(int boot, int detach) {
             }
             free(preload);
             preload = npre;
+            strcpy(real, nreal);
             expected = nexp;
             cores = ncores;
             clear_child_files();
@@ -732,7 +746,7 @@ int cmd_session(int boot, int detach) {
             child = spawn_ui(preload, expected);
             started = tgc_mono_ms();
             healthy = 0;
-            write_session(mode, self, child, tgc_now_ms(), 0);
+            write_session(mode, self, child, tgc_now_ms(), 0, real);
             cores_poll(&cores);
             continue;
         }
@@ -748,7 +762,7 @@ int cmd_session(int boot, int detach) {
             child = spawn_ui(preload, expected);
             started = tgc_mono_ms();
             healthy = 0;
-            write_session(mode, self, child, tgc_now_ms(), 0);
+            write_session(mode, self, child, tgc_now_ms(), 0, real);
             continue;
         }
         int status;
@@ -780,7 +794,7 @@ int cmd_session(int boot, int detach) {
             child = spawn_ui(preload, expected);
             started = tgc_mono_ms();
             healthy = 0;
-            write_session(mode, self, child, tgc_now_ms(), 0);
+            write_session(mode, self, child, tgc_now_ms(), 0, real);
             continue;
         }
         if (!healthy && tgc_mono_ms() - started >= HEALTH_CHECK_MS) {
@@ -791,7 +805,7 @@ int cmd_session(int boot, int detach) {
                  * last_crash for as long as it exists */
                 statef(p, sizeof p, TG_FILE_LAST_CRASH);
                 unlink(p);
-                write_session(mode, self, child, tgc_now_ms(), 1);
+                write_session(mode, self, child, tgc_now_ms(), 1, real);
                 tgc_log('I', "tgd", "%s: healthy (%s)", mode, report);
                 if (boot && !boot_ok_at) {
                     boot_ok_at = tgc_mono_ms() + BOOT_STABLE_MS;

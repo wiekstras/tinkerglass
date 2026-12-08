@@ -28,7 +28,8 @@ int tgd_current_dir(char *out, int n);
 void tgd_build_id(char *out, int n);
 /* 1 while the vendor root is the RAM install tmpfs (install.c). */
 int tgd_is_ram(void);
-int tgd_lock_vendor(int shared);
+int tgd_lock_vendor(int flags);
+int tgd_session_healthy(const char *dir);
 /* Ask a running session to stop and wait. 0 when stopped (or none ran). */
 int tgd_session_stop(int timeout_ms);
 /* tgd_session_stop, then the stock UI back if it isn't running. 0 when stopped. */
