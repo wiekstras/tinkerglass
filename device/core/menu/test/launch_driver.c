@@ -29,12 +29,13 @@ static ssize_t racing_read(int fd, void *buf, size_t n);
 #include "../menu.c"
 #undef read
 
-static char g_race[300], g_app[300];
+static char g_race[512], g_app[300];
 
 static void put(const char *line) {
-    char text[310], path[TG_REQUEST_PATH];
+    char text[512], path[TG_REQUEST_PATH];   /* what the worker reads of one request */
     int len = snprintf(text, sizeof text, "%s\n", line);
-    if (tg_request_put(g_launch, "test", text, (size_t)len, path, sizeof path) < 0) printf("put failed\n");
+    if (len < 0 || len >= (int)sizeof text || tg_request_put(g_launch, "test", text, (size_t)len, path, sizeof path) < 0)
+        printf("put failed\n");
 }
 
 static ssize_t racing_read(int fd, void *buf, size_t n) {
