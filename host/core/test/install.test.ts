@@ -159,6 +159,20 @@ test("an update that never gets healthy is rolled back", async () => {
   assert.match(readFileSync(join(dev.root, "data/vendor/tinkerglass/state/last_crash"), "utf8"), /not healthy/);
 });
 
+test("a healthy update whose settle leaves /vendor writable fails, and nothing after it runs", async () => {
+  const dev = await goggles();
+  await install(dev, await bundle("0.1.0"), { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
+  const lines: string[] = [];
+  const res = await install(dev, await bundle("0.2.0"), { mods: [], bootStart: false }, {
+    firmware: fw, target: "vendor", log: (s) => lines.push(s),
+    running: () => writeFileSync(join(dev.root, "mounts/ro-fail"), ""),
+  });
+  assert.equal(res.ok, false);
+  assert.match(String(res.error), /not settled: .*NOT read-only/);
+  assert.equal(res.suspect, undefined);
+  assert.ok(!lines.some((l) => /boot start|is running and healthy/.test(l)), lines.join("\n"));
+});
+
 test("uninstall keeps settings; the version that ran stays inert on /vendor until a later boot", async () => {
   const dev = await goggles();
   await install(dev, await bundle("0.1.0"), { mods: ["background"], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
@@ -313,6 +327,7 @@ test("the mods count as running at the loader's early report; finalize still wai
   const dev = await goggles();
   await install(dev, await bundle("0.1.0"), { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: quiet });
   let at = -1;
+  const n = dev.commands.length;
   const phases: string[] = [];
   const res = await install(dev, await bundle("0.2.0"), { mods: [], bootStart: false }, {
     firmware: fw, target: "vendor", log: quiet,
@@ -321,8 +336,8 @@ test("the mods count as running at the loader's early report; finalize still wai
   });
   assert.equal(res.ok, true, res.error);
   assert.ok(at > 0, "running was reported");
-  assert.ok(!dev.commands.slice(0, at).some((c) => / finalize/.test(c)), "nothing finalized before the report");
-  assert.ok(dev.commands.slice(at).some((c) => / finalize/.test(c)), "finalized afterwards");
+  assert.ok(!dev.commands.slice(n, at).some((c) => / settle /.test(c)), "nothing settled before the report");
+  assert.ok(dev.commands.slice(at).some((c) => / settle /.test(c)), "settled afterwards");
   assert.equal(phases.at(-1), "healthy");
 });
 

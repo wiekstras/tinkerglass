@@ -65,6 +65,7 @@ export interface InstallResult {
   error?: string;
   /** the rollback failed or left /vendor writable (also part of error) */
   rollbackError?: string;
+  /** set when the health check failed (null: no suspect); absent when a later step failed */
   suspect?: string | null;
 }
 
@@ -227,15 +228,6 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
 
   opts.step?.("finish");
   if (isHealthy(after)) {
-    if (previous && !ram) {
-      // bound to this install: a later one may have made `previous` its rollback target
-      const fin = await retrying(dev, () => tgd(dev, `finalize ${shq(plan.dir)}`), 4, log);
-      const left = await status(dev).catch(() => null);
-      if (!fin.ok) log(`previous version not retired: ${fin.error}`);
-      else if (left?.other_versions.includes(previous)) log(`kept the previous version ${previous}: a program from it still runs`);
-      else log(`retired the previous version ${previous}: an install after the goggles restart deletes it`);
-    }
-    log(`${plan.dir} is running and healthy`);
     // the rc is in place; arming is what plants the trigger for the next boot
     if (!ram) {
       // arming resets the attempt ladder: say so when it had paused boot start
@@ -244,11 +236,24 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
       // start at power-on may have been turned off while the check ran (turning it on waits for it)
       const arm = plan.bootStart && (opts.bootStartWanted?.() ?? true);
       if (plan.bootStart && !arm) log("start at power-on was turned off during the check: leaving it off");
-      const r = await tgd(dev, arm ? "arm" : "disarm");
-      log(r.ok
-        ? arm ? "boot start armed: the next normal boot starts the platform" : "boot start off"
-        : `boot start unchanged: ${r.error}`);
+      // one locked step, only while this install is current: a later install's rollback target
+      // and boot start stay its own; a tgd from before `settle` refuses it
+      const st = await retrying(dev, () => tgd(dev, `settle ${shq(plan.dir)} ${arm ? "arm" : "disarm"}`), 4, log);
+      if (!st.ok) {
+        const error = `${plan.dir} started healthy but was not settled: ${st.error}`;
+        log(error);
+        return { ok: false, plan, status: await status(dev).catch(() => null), rolledBack: false, error };
+      }
+      if (previous) {
+        const left = await status(dev).catch(() => null);
+        log(st.cleanup ? `previous version not retired: cleanup ${String(st.cleanup)}`
+          : left?.other_versions.includes(previous) ? `kept the previous version ${previous}: a program from it still runs`
+          : `retired the previous version ${previous}: an install after the goggles restart deletes it`);
+      }
+      log(st.boot === "armed" ? "boot start armed: the next normal boot starts the platform"
+        : st.boot === "off" ? "boot start off" : `boot start unchanged: ${String(st.boot)}`);
     }
+    log(`${plan.dir} is running and healthy`);
     return { ok: true, plan, status: await status(dev), rolledBack: false };
   }
 
@@ -301,15 +306,15 @@ async function requestSwitch(dev: Device, log: (s: string) => void): Promise<boo
   return false;
 }
 
-/** `left`: versions that stay on /vendor, retired (no current, no boot start), until tgd deletes
- *  them in a later boot. */
-export async function uninstall(dev: Device, purge: boolean, log: (s: string) => void): Promise<{ left: number }> {
+/** `left`: versions that stay on /vendor without current or boot start until a later boot's tgd
+ *  retires or deletes them; null when unknown (nothing to ask, or a tgd that doesn't say). */
+export async function uninstall(dev: Device, purge: boolean, log: (s: string) => void): Promise<{ left: number | null }> {
   requirePermissive(dev);
   const s = await status(dev);
-  if (!s) { log("nothing installed"); return { left: 0 }; }
+  if (!s) { log("nothing installed"); return { left: null }; }
   log(purge ? "removing tinkerglass, its settings and data…" : "removing tinkerglass (settings and data are kept)…");
   const r = await tgdOk(dev, `uninstall${purge ? " --purge" : ""}`);
-  const left = Number(r.left) || 0;
+  const left = typeof r.left === "number" ? r.left : null;
   log(`removed${r.ram ? " (including the RAM try)" : ""}; the stock UI is running`);
   if (left) log(`${left} version(s) stay on /vendor without current or boot start; an install after a restart deletes them`);
   return { left };
