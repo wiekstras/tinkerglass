@@ -213,7 +213,10 @@ rollback target; a RAM try cannot hide a real update while that target is pendin
 healthy finish begins retiring the old files, an identical reinstall has no previous version. The
 two receipt files let a replacement prepare its own record without overwriting the current
 install's: `current` selects the matching record on either side of the swap. An identical retry
-instead replaces that record atomically without exchanging an unchanged symlink. The
+instead replaces that record atomically without exchanging an unchanged symlink. If the
+receipt rename succeeded but its directory sync failed, the failure reports the new ID and
+rollback target; it is usable now but not confirmed durable. A changed fixed boot rc is staged
+first and published (or removed for a no-rc version) only after `current` is selected. The
 supervisor records the directory it actually launched, including after an in-place switch.
 The host waits for that directory's health before sending `tgd settle <new> <id> arm|disarm`.
 With `/vendor` locked, `tgd` checks the directory, install ID, target (RAM or real) and a live
@@ -221,7 +224,8 @@ session's matching healthy report before it
 retires old versions and applies the requested boot setting. A retirement warning does not fail
 an install; failure to restore read-only or apply the boot setting does. The host reports that
 the version started healthy and does not roll it back for a failed finish. If health fails,
-`tgd revert <new> <id> <previous>` checks the same receipt before stopping the session and
+`tgd revert <new> <id> <previous>` checks the same receipt and the previous version's directory
+and matching index before stopping the session and
 restoring the previous directory returned by commit. An older directory kept for a running
 process is not the rollback target.
 
@@ -234,7 +238,10 @@ There is no fallback from a refused `settle` or `revert` to unguarded commands.
 
 An in-place switch restarts the UI and mods, not the session's `tgd`. Its old executable, like
 `tg-usbd` or a mod library still mapped by a child, must stay linked: ext4 refuses to remount
-`/vendor` read-only with an open, unlinked inode. Before retiring a version, `tgd` probes each
+`/vendor` read-only with an open, unlinked inode. The supervisor opens the selected version's
+index under the shared install lock and keeps it open while that version is in use, including
+the wait before launching the new UI. A switch retries a busy lock on its next supervisor tick;
+it never waits behind an uninstall that needs the supervisor to stop. Before retiring a version, `tgd` probes each
 file for an exclusive Linux file lease. A busy file or failed check keeps the whole version at
 its published name (a session not yet switched launches from it by absolute path). An idle one
 is renamed to `.retired-<boot id>-<n>-<dir>`, which nothing launches from; its files are deleted
@@ -245,8 +252,9 @@ left by an older build may be such a withdrawn version, so it is retired the sam
 
 So versions replaced since the goggles started take `/vendor` space until a restart and the
 next install, finalize, rollback or uninstall. A commit short of space reclaims what an earlier
-boot retired; while a version is current the others stay (one may be a pending rollback
-target), with none current they are retired; if that is what would free the space, it asks for
+boot retired. With a valid receipt it keeps `current` and its pending rollback target and can
+retire other idle versions. If a current install has no trustworthy receipt it keeps all
+published versions; with none current it can retire them. If retirement would free the space, it asks for
 a restart and a retry. An uninstall holds the exclusive `/vendor` lock from before stopping
 the session until `current` and the run tree are removed. A starting supervisor holds a shared
 lock until it holds `session.lock`, has cleared stale stop requests and resolved the version.
