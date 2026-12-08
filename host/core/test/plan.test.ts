@@ -105,6 +105,15 @@ test("menu file: a kind and its state follow the args; validation refuses bad on
   assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", kind: "menu" }] }), /bad kind/);
 });
 
+test("home and config text the settings file carries: no tab, line break, | or NUL", () => {
+  const base = { schema: 2, id: "tool", name: "Tool", version: "1", summary: "s", build: { bins: { b: { src: ["b.c"] } } } };
+  for (const bad of ["a\tb", "a\nb", "a|b", "a\0b"]) {
+    assert.throws(() => validateManifest({ ...base, home: { hint: bad } }), /home: bad hint/);
+    assert.throws(() => validateManifest({ ...base, config: { k: { type: "bool", label: bad, default: true } } }), /bad label/);
+  }
+  validateManifest({ ...base, home: { hint: "Switch it on" } });
+});
+
 test("menu file: no more entries than core.menu holds, the core ones counted", () => {
   const base = { schema: 2, version: "1", summary: "s", build: { bins: { b: { src: ["b.c"] } } } };
   const mod = (id: string, n: number) => ({ files: [], manifest: validateManifest({ ...base, id, name: id,

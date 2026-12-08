@@ -114,8 +114,8 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
   for (const [k, f] of Object.entries(x.config ?? {})) {
     if (!KEY.test(k)) fail(`bad config key ${k}`);
     if (!["bool", "string", "enum", "int"].includes(f.type)) fail(`config ${k}: bad type`);
-    // labels and values travel in the device's tab-separated settings file
-    const TEXT = /^[^\t\r\n|]{1,60}$/;
+    // labels and values travel in the device's tab-separated settings file, which C reads as a string
+    const TEXT = /^[^\t\r\n|\0]{1,60}$/;
     if (typeof f.label !== "string" || !TEXT.test(f.label)) fail(`config ${k}: bad label`);
     if (f.live !== undefined && typeof f.live !== "boolean") fail(`config ${k}: live must be true or false`);
     if (f.type === "enum") {
@@ -127,7 +127,7 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
       const min = f.min ?? 0, max = f.max ?? 100, step = f.step ?? 1;
       if (![min, max, step, f.default].every(Number.isInteger) || min >= max || step <= 0) fail(`config ${k}: bad int range`);
       if (Number(f.default) < min || Number(f.default) > max) fail(`config ${k}: default out of range`);
-      if (f.unit !== undefined && (typeof f.unit !== "string" || !/^[^\t\r\n|]{1,8}$/.test(f.unit))) fail(`config ${k}: bad unit`);
+      if (f.unit !== undefined && (typeof f.unit !== "string" || !/^[^\t\r\n|\0]{1,8}$/.test(f.unit))) fail(`config ${k}: bad unit`);
     }
   }
   for (const [k, d] of Object.entries(x.data ?? {})) {
@@ -145,9 +145,9 @@ export const HOME_GLYPHS: readonly string[] = device.home.glyphs;
 function validateHome(x: Manifest, fail: (msg: string) => never) {
   const h = x.home!;
   if (!h || typeof h !== "object") fail("home: not an object");
-  // they travel in the device's tab-separated settings file
+  // they travel in the device's tab-separated settings file, which C reads as a string
   const text = (v: unknown, what: string, max: number) => {
-    if (v !== undefined && (typeof v !== "string" || v.length > max || !/^[^\t\r\n|]+$/.test(v))) fail(`home: bad ${what}`);
+    if (v !== undefined && (typeof v !== "string" || v.length > max || !/^[^\t\r\n|\0]+$/.test(v))) fail(`home: bad ${what}`);
   };
   const file = (v: unknown, what: string) => {
     if (typeof v !== "string" || !/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,62}$/.test(v)) fail(`home: bad ${what} file name`);
