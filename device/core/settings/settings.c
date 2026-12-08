@@ -707,21 +707,23 @@ typedef struct {
 
 /* Apps. A toggle or an action starts at once; an app closes the console and starts once the popup
  * is gone (it opens its own). With a reload pending at closing, which stops what this UI started,
- * each of them goes to the next UI instead (tgd hands them over once it runs). */
+ * each of them goes to the next UI instead (tgd hands them over once it runs); a toggle switched
+ * off needs nothing more, the reload stops every app, while its program would switch it on again. */
 static int app_key(console_t *c, app_t *a, int key) {
     if ((key != TG_UI_OK && !(key == TG_UI_RIGHT && a->kind == APP_TOGGLE)) || a->want >= 0) return 0;
     if (a->after) return a->kind == APP_APP;   /* listed for the next UI already */
     char now[TG_REQUEST_PATH];
     size_t used = strlen(c->after);
-    int ok = c->reload ? c->nafter < MAX_AFTER && snprintf(c->after + used, sizeof c->after - used, "%s\n", a->id) < (int)(sizeof c->after - used)
-           : request_launch(a->id, a->kind != APP_APP, a->kind == APP_APP ? c->launch : now, sizeof now);
+    int queue = c->reload && !(a->kind == APP_TOGGLE && a->on);
+    int ok = queue ? c->nafter < MAX_AFTER && snprintf(c->after + used, sizeof c->after - used, "%s\n", a->id) < (int)(sizeof c->after - used)
+           : c->reload || request_launch(a->id, a->kind != APP_APP, a->kind == APP_APP ? c->launch : now, sizeof now);
     if (!ok) {
         c->after[used] = 0;
         c->note = "Not started";
         c->failed = 1;
         return 0;
     }
-    c->nafter += c->reload;
+    c->nafter += queue;
     a->after = c->reload;
     if (a->kind == APP_TOGGLE) {
         a->want = !a->on;
@@ -987,7 +989,11 @@ static void publish_close(const console_t *c) {
     reload_paths(flag, aside, sizeof flag);
     if (c->ready && *c->after_req && tg_request_publish(c->after_req) < 0)
         tgc_log('E', "settings", "cannot hand the apps to the next UI: %s", strerror(errno));
-    if (c->ready && rename(aside, flag) < 0) tgc_log('E', "settings", "cannot request the reload: %s", strerror(errno));
+    if (c->ready && rename(aside, flag) < 0) {
+        tgc_log('E', "settings", "cannot request the reload: %s", strerror(errno));
+        unlink(aside);
+        if (*c->after_req) unlink(c->after_req);   /* else a later, unrelated reload would start them */
+    }
     if (*c->launch && tg_request_publish(c->launch) < 0) tgc_log('E', "settings", "cannot start the app: %s", strerror(errno));
 }
 

@@ -371,7 +371,9 @@ reload (`run/reload.req`, a flag any writer may set) if a staged write required 
 starts after such a change would die with that reload, so it goes to the next UI instead: the
 console leaves tgd a request of its own (`run/launch.after-*`, one id per line) before the flag,
 tgd takes those requests with the reload and, once the new UI's loader reports every module
-initialised and frames drawn, turns each id into a launch request. Without a pending reload, a
+initialised and frames drawn, turns each id into a launch request. A running toggle switched off
+meanwhile is not handed on (its program would switch it on again): the reload stops every app.
+When the flag cannot be set at closing, the console withdraws its request. Without a pending reload, a
 toggle or an action is requested at once and an app once the console's popup is released (the app
 opens its own); the console writes the request before it closes, to say "Not started" when it
 cannot, and only names it into place after. System acts on tinkerglass itself: reboot the goggles, stop

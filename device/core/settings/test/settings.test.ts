@@ -509,6 +509,17 @@ test("after a change that needs a reload, what Apps starts goes to the next UI, 
   assert.equal(launched(r), "", "nothing to the menu of the UI the reload stops");
 });
 
+test("a running toggle switched off with a reload pending is left to the reload: nothing switches it on again", () => {
+  const r = withMenu();
+  writeFileSync(join(runDir(r, "stream"), "bridge.pid"), `${process.pid}\n`);
+  const s = screens(r, `${APPLIED_APPS},DOWN,OK`);
+  assert.deepEqual([of(s.at(-1)!, K.TOGGLE)[0].value, of(s.at(-1)!, K.TOGGLE)[0].detail], ["0", "After applying"]);
+  const runRoot = join(r, "data/vendor/tinkerglass/run");
+  assert.ok(existsSync(join(runRoot, "reload.req")), "the reload, which stops every app");
+  assert.deepEqual(readdirSync(runRoot).filter((f) => f.includes("launch.after-")), [], "no request for the next UI");
+  assert.equal(launched(r), "", "none for this one either");
+});
+
 test("a reload that cannot be prepared keeps the console open and hands nothing on", () => {
   const r = withMenu();
   const runRoot = join(r, "data/vendor/tinkerglass/run");
@@ -517,6 +528,15 @@ test("a reload that cannot be prepared keeps the console open and hands nothing 
   assert.deepEqual(s.map((x) => x.note).filter(Boolean), ["Applied", "Not applied", "Not applied"], "for the app, then for Back on the rail");
   assert.ok(!existsSync(join(runRoot, "reload.req")));
   assert.deepEqual(readdirSync(runRoot).filter((f) => f.includes("launch.after-")), [], "nothing for the next UI either");
+});
+
+test("a reload that cannot be requested at closing withdraws the apps handed on with it", () => {
+  const r = withMenu();
+  const runRoot = join(r, "data/vendor/tinkerglass/run");
+  mkdirSync(join(runRoot, "reload.req", "x"), { recursive: true });   // a non-empty directory: the rename fails
+  run(r, `${APPLIED_APPS},DOWN,OK`);
+  assert.deepEqual(readdirSync(runRoot).filter((f) => f.includes("launch.after-") || f === ".reload.req"), [],
+    "no request left for a later, unrelated reload");
 });
 
 test("keys: the rail and the content stop at their ends; Right or OK enters, Left or Back leaves, Back on the rail closes", () => {
