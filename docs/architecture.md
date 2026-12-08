@@ -58,7 +58,9 @@ on error the host tries to remove it. Losing the connection can leave an abandon
 `/data`. An installed `tgd` removes the upload area during uninstall. If a first install never
 published `tgd`, uninstall leaves all stages alone: another host may still be uploading. Once
 the failed uploader has stopped, remove **only** the exact `/data/vendor/tinkerglass/uploads/<uuid>`
-directory in that install's `upload stage:` log line. Never sweep the parent or guess from age.
+directory in that install's progress log or, with `--json`, in the error if cleanup could not be
+confirmed. If allocation itself was not confirmed, verify ownership before removing anything.
+Never sweep the parent or guess from age.
 A RAM try is a tmpfs that `tgd commit --ram` mounts over
 `/vendor/tinkerglass` itself (creating the empty mount point once); a real install or an uninstall
 unmounts it first.
@@ -209,6 +211,9 @@ complete) and swaps `current`. Each commit records and returns a fresh install I
 reuses the same directory. Recommitting a version still awaiting health carries forward its
 rollback target; a RAM try cannot hide a real update while that target is pending. Once the
 healthy finish begins retiring the old files, an identical reinstall has no previous version. The
+two receipt files let a replacement prepare its own record without overwriting the current
+install's: `current` selects the matching record on either side of the swap. An identical retry
+instead replaces that record atomically without exchanging an unchanged symlink. The
 supervisor records the directory it actually launched, including after an in-place switch.
 The host waits for that directory's health before sending `tgd settle <new> <id> arm|disarm`.
 With `/vendor` locked, `tgd` checks the directory, install ID, target (RAM or real) and a live

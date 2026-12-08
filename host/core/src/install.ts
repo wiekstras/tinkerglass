@@ -88,8 +88,10 @@ async function uploadAndCommit(dev: Device, plan: Plan, opts: InstallOpts) {
   const ram = opts.target === "ram", stage = devPath("uploads", crypto.randomUUID());
   const m = device.tree.data.mode, root = shq(device.paths.data_root), uploads = shq(device.paths.uploads);
   opts.log(`upload stage: ${stage}`);
-  await shOk(dev, `umask 022; [ ! -L ${root} ] && mkdir -p -m ${m} ${root} && [ ! -L ${uploads} ] && mkdir -p -m ${m} ${uploads} && mkdir -m ${m} ${shq(stage)}`);
+  let allocated = false;
   try {
+    await shOk(dev, `umask 022; [ ! -L ${root} ] && mkdir -p -m ${m} ${root} && [ ! -L ${uploads} ] && mkdir -p -m ${m} ${uploads} && mkdir -m ${m} ${shq(stage)}`);
+    allocated = true;
     await upload(dev, stage, plan, opts);
     opts.step?.("commit");
     opts.log(ram ? "installing into RAM…" : "installing (atomic swap, /vendor read-only afterwards)…");
@@ -97,7 +99,10 @@ async function uploadAndCommit(dev: Device, plan: Plan, opts: InstallOpts) {
     if (!commit.ok) throw new Error(`install failed: ${commit.error}`);
     return commit;
   } catch (e) {
-    await dev.sh(`[ ! -L ${root} ] && [ ! -L ${uploads} ] && rm -rf ${shq(stage)}`).catch(() => {});
+    const why = e instanceof Error ? e.message : String(e);
+    if (!allocated) throw new Error(`${why}; could not confirm allocation of upload stage: ${stage}`);
+    const cleanup = await dev.sh(`[ ! -L ${root} ] && [ ! -L ${uploads} ] && rm -rf ${shq(stage)}`).catch(() => null);
+    if (cleanup?.code !== 0) throw new Error(`${why}; upload stage cleanup not confirmed: ${stage}`);
     throw e;
   }
 }

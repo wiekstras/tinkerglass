@@ -146,7 +146,8 @@ test("abandoned first upload names its own stage for cleanup without removing an
   let file = "";
   const payload = await bundle("0.1.0");
   dev.push = async path => { file = path; dev.sh = async () => { throw Error("disconnected"); }; throw Error("disconnected"); };
-  await assert.rejects(() => install(dev, payload, { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: s => lines.push(s) }), /disconnected/);
+  await assert.rejects(() => install(dev, payload, { mods: [], bootStart: false }, { firmware: fw, target: "vendor", log: s => lines.push(s) }), (e: Error) =>
+    e.message.includes("disconnected") && e.message.includes(file.split("/files/")[0]));
   dev.sh = shell;
   const stage = file.split("/files/")[0];
   assert.ok(lines.some(s => s.includes(stage)), lines.join("\n"));
