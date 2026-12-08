@@ -23,6 +23,7 @@ import { build, findNdk, ndkMissing } from "./build.ts";
 import { DEV, ROOT, register, type Args, type Out } from "./registry.ts";
 import { containerRuntime, nativeComplete, noRuntimeReason } from "./devtest.ts";
 import { ciBundle } from "./web.ts";
+import { screencast } from "./screencast.ts";
 import { explainUnopenable, windowsDrivers } from "./winusb.ts";
 import { enablePlan } from "../../core/src/duml.ts";
 
@@ -128,10 +129,12 @@ async function timeline(dev: Device, lines: number): Promise<{ t: number; line: 
     note("bridge and kernel lines left out: the goggles' uptime is not readable");
     return out.sort((x, y) => x.t - y.t);
   }
-  const bridge = await dev.sh(`tail -n ${lines} ${shq(devPath("run", "pcdisplay/bridge.log"))} 2>/dev/null`);
-  for (const l of bridge.out.split("\n")) {
-    const m = /^(\d+) (.*)$/.exec(l);
-    if (m) { const t = boot + Number(m[1]); out.push({ t, line: `${iso(t)} B bridge ${m[2]}` }); }
+  for (const [mod, tag] of [["pcdisplay", "bridge"], ["screencast", "screencast"]]) {
+    const bridge = await dev.sh(`tail -n ${lines} ${shq(devPath("run", `${mod}/bridge.log`))} 2>/dev/null`);
+    for (const l of bridge.out.split("\n")) {
+      const m = /^(\d+) (.*)$/.exec(l);
+      if (m) { const t = boot + Number(m[1]); out.push({ t, line: `${iso(t)} B ${tag} ${m[2]}` }); }
+    }
   }
   // periodic chatter of the radio, the DSPs, the clock and /blackbox, at every few seconds
   const noise = "WCN BASE: info: (tx|rx):|\\[DSPF\\]: dsp:[0-9] monitor thread|\\(sys_time_record\\)|\\(spc_manager\\) INFO, path";
@@ -147,7 +150,7 @@ async function timeline(dev: Device, lines: number): Promise<{ t: number; line: 
 }
 
 register("logs", {
-  summary: "the goggles' tinkerglass log (-f: follow; --mod=<id>: one module; --since=90s|5m|session|<date>; --grep=<regex>; --all: one timeline with the bridge (B) and kernel (K) logs, in wall time; --bridge: PC Display bridge log alone; --report=file.json: every log, whole, as the app's report)",
+  summary: "the goggles' tinkerglass log (-f: follow; --mod=<id>: one module; --since=90s|5m|session|<date>; --grep=<regex>; --all: one timeline with the PC Display and Screen Cast bridge (B) and kernel (K) logs, in wall time; --bridge: PC Display bridge log alone; --report=file.json: every log, whole, as the app's report)",
   usage: "tg logs [-f|--follow] [--mod=<id>] [--lines=N] [--since=90s|5m|session|<date>] [--grep=<regex>] [--all] [--bridge] [--report=file.json]",
   run: async (a, out) => {
     const dev = await connectDevice(serial(a));
@@ -498,6 +501,48 @@ register("doctor", {
     return 0;
   },
 });
+
+register("screencast", {
+  summary: "watch the goggles' H.264 liveview (drone video + OSD) or the drone's own picture (raw NV12) here (Screen Cast mod, USB video interface)",
+  usage: "tg screencast [--source=liveview|drone] [--scale=1|2|4] [--fps=1..30] [--out=FILE | --stdout | --tcp[=PORT]] [--serial=S]",
+  run: (a, out) => stdoutErrors(a, async () => {
+    // a flag that takes a value must have one: `--fps` alone is an error, not the default
+    for (const k of ["source", "scale", "fps", "out", "serial"])
+      if (a.flags.has(k) && typeof a.flags.get(k) !== "string") throw new Error(`--${k} needs a value (--${k}=…)`);
+    const num = (k: string, ok: (n: number) => boolean, what: string) => {
+      const v = flagStr(a, k);
+      if (v === undefined) return undefined;
+      const n = Number(v);
+      if (!Number.isInteger(n) || !ok(n)) throw new Error(`--${k} must be ${what}`);
+      return n;
+    };
+    const scale = num("scale", (n) => device.limits.screencap_scales.includes(n), device.limits.screencap_scales.join(", ")) as 1 | 2 | 4 | undefined;
+    const fps = num("fps", (n) => n >= 1 && n <= device.limits.screencast_fps_max, `1..${device.limits.screencast_fps_max}`);
+    // the liveview unless a drone option (size, rate) asks for the drone's picture
+    const source = flagStr(a, "source") ?? (scale !== undefined || fps !== undefined ? "drone" : "liveview");
+    if (source !== "liveview" && source !== "drone") throw new Error("--source must be liveview or drone");
+    if (source === "liveview" && (scale !== undefined || fps !== undefined))
+      throw new Error("--source=liveview is H.264 at the size and rate the goggles encode it: no --scale or --fps");
+    const format = source === "drone" ? "nv12" : "h264";
+    const tcp = a.flags.get("tcp");
+    const port = typeof tcp === "string" ? num("tcp", (n) => n >= 1 && n <= 65535, "a port (1..65535)") : undefined;
+    const file = flagStr(a, "out");
+    const sink = tcp !== undefined ? "tcp" : file ? "file" : a.flags.has("stdout") ? "stdout" : "ffplay";
+    // with --stdout the frames own stdout: say everything else on stderr
+    const log = sink === "stdout" ? (s: string) => void process.stderr.write(`${s}\n`) : progress(a, out);
+    const why = await screencast({ want: { format, scale, fps }, sink, file, port, serial: serial(a), log });
+    if (sink === "stdout") log(`screen cast ended: ${why}`);
+    else out(`screen cast ended: ${why}`, { ok: true, ended: why });
+    return 0;
+  }),
+});
+
+/** With --stdout the frames own stdout: errors (bad flags, no goggles, a broken sink) go to stderr. */
+async function stdoutErrors(a: Args, run: () => Promise<number>): Promise<number> {
+  if (!a.flags.has("stdout") || a.flags.has("tcp") || flagStr(a, "out")) return run();
+  try { return await run(); }
+  catch (e) { process.stderr.write(`error: ${e instanceof Error ? e.message : String(e)}\n`); return 1; }
+}
 
 register("adb", {
   summary: "enable root ADB over USB (DUML); --scan: also try unknown cmd_ids (risky)",

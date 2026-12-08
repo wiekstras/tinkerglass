@@ -139,12 +139,9 @@ void dispout_stereo_off(void);
 void dispout_reset_stale_3d(void);
 int  hwdec_hal_init(void);
 
-/* usb_bulk.c — the bridge protocol over tinkerglass' video interface (FunctionFS endpoints
- * held by tg-usbd's function; the byte stream is the TCP stream's). */
-int  bulk_open(void);              /* open the endpoints, start the pumps; fd to serve, or -1 */
-int  bulk_ready(void);             /* the endpoint files exist (the USB mode is up) */
-void bulk_log_diagnostics(void);
-void bulk_close(void);             /* end the session: stop the pumps, close the endpoints */
+/* the bridge protocol over tinkerglass' video interface (FunctionFS endpoints held by
+ * tg-usbd's function; the byte stream is the TCP stream's): device/lib/usbvideo */
+#include "tg_usbvideo.h"
 
 /* headtrack.c — head attitude from tinkerglass's hub (core.hub, IMU provider, 100 Hz). A client
  * thread subscribes while head tracking is enabled; no DJI bus code in the bridge.         */

@@ -37,11 +37,11 @@ export interface BuildUnit {
   libs?: string[];        // -l<lib>
   cflags?: string[];
   include?: string[];     // -I directories relative to the mod directory
-  use?: ("ui" | "nanopb")[];   // SDK libraries compiled in (device/lib/<name>)
+  use?: ("ui" | "nanopb" | "usbvideo")[];   // SDK libraries compiled in (device/lib/<name>)
 }
 
 /** SDK libraries a program can use (device/lib/<name>). */
-export const SDK_LIBS = ["ui", "nanopb"] as const;
+export const SDK_LIBS = ["ui", "nanopb", "usbvideo"] as const;
 
 export interface Manifest {
   schema: 2;
@@ -84,8 +84,10 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
   if (typeof x.summary !== "string" || !x.summary) fail("summary missing");
   const bins = Object.keys(x.build?.bins ?? {});
   for (const b of bins) if (!/^[a-z][a-z0-9_]{0,31}$/.test(b)) fail(`bad binary name ${b}`);
-  for (const u of [x.build?.preload, ...Object.values(x.build?.bins ?? {})])
-    for (const l of u?.use ?? []) if (!(SDK_LIBS as readonly string[]).includes(l)) fail(`unknown SDK library ${l}`);
+  // the preload is built without them: the libraries start threads, own the screen or the USB interface, all wrong inside the stock UI
+  if (x.build?.preload?.use?.length) fail("build.preload cannot use SDK libraries (they are for build.bins)");
+  for (const u of Object.values(x.build?.bins ?? {}))
+    for (const l of u.use ?? []) if (!(SDK_LIBS as readonly string[]).includes(l)) fail(`unknown SDK library ${l}`);
   for (const e of x.menu ?? []) {
     if (!e.label) fail("menu entry without label");
     if (!bins.includes(e.run)) fail(`menu entry runs unknown binary ${e.run}`);

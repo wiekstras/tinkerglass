@@ -64,9 +64,17 @@ browser sends a captured frame only when the screen changed, at most at its refr
 - **USB bulk**: the video interface of the tinkerglass USB mode (`ff/54/03`, FunctionFS function
   `tgv`, docs/architecture.md "USB mode"). init and `tg-usbd` own the function; the bridge opens
   its endpoint files (`ep1` host to goggles, `ep2` goggles to host) while the interface exists
-  and pumps them to a socketpair ([bridge/usb_bulk.c](bridge/usb_bulk.c)). There is no enable
-  event, so a session starts with the host's first bytes (the PC's Ping) and ends at the client's
-  `Quit`, when the stream breaks, or when it is silent for 5 s.
+  and pumps them to a socketpair ([device/lib/usbvideo](../../device/lib/usbvideo), shared with
+  [Screen Cast](../screencast)). There is no enable event, so a session starts with the host's
+  first bytes (the PC's Ping) and ends at the client's `Quit`, when the stream breaks, or when it
+  is silent for 5 s.
+- **One program on the interface**: the bridge holds `run/video.lock` while its endpoints are
+  open, and takes the interface before it hides the GUI. While Screen Cast has the interface, or
+  before the USB mode is up, a bridge from the menu waits for it with the goggles' UI still shown
+  (Back cancels) and logs why; a session bridge (`-1`, the web app's) that finds Screen Cast
+  holding it exits at once without hiding the GUI, so the launch fails instead of timing out (one
+  that finds no endpoints yet goes on: the PC launched it in the USB mode, they follow). A menu
+  bridge that finds the interface taken between two PC sessions exits and gives the display back.
 - **TCP** only with `-p <port>` (the host tests); there is no `adb forward` path any more.
 
 ## Bridge protocol

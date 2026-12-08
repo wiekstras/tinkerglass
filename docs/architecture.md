@@ -233,7 +233,7 @@ control link by itself. The mode then lasts until the goggles restart. A RAM try
 | 2 | DJI's mass storage | SD card |
 | 3–7 | DJI's five bulk channels, unchanged | 4 is DUML (`/bulk/pc`) |
 | 8 | ADB | maintenance; up without a DUML enable |
-| 9 | `ffs.tgv`, video | whoever streams |
+| 9 | `ffs.tgv`, video | one streaming program at a time (PC Display or Screen Cast; `run/video.lock`, `device/lib/usbvideo`) |
 
 Control 0 and control 1 are identical: same protocol, same data. The two exist so a browser and
 a PC app can be connected at the same time; each USB interface is held by one program. Video is

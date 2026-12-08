@@ -1,0 +1,33 @@
+{
+  "schema": 2,
+  "id": "screencast",
+  "name": "Screen Cast",
+  "version": "0.3.0",
+  "summary": "Watch the drone's video on a PC over USB.",
+  "description": "Sends the goggles' own H.264 liveview stream (drone video and OSD), or the drone's camera picture as raw NV12 frames without OSD, to a connected PC over the tinkerglass USB video interface, to watch or record it. It reads the streams from DJI's media data service as a receiver, and never writes to DJI's files. Start it with tg screencast or from this panel. It shares the USB video interface with PC Display: one of them at a time.",
+  "authors": ["rodrigoniebla-cyber"],
+  "license": "AGPL-3.0-or-later",
+  "links": {
+    "source": "https://github.com/tinkerglass-org/tinkerglass/tree/main/mods/screencast"
+  },
+  "firmware": ["01.00.1600"],
+  "requires": [],
+  "default": false,
+  "experimental": true,
+  "capabilities": ["subscribes to DJI's liveview and wireless-decoder media data channels while a PC watches (H.264 and drone sources)", "the USB video interface (one program at a time)"],
+  "build": {
+    "bins": {
+      "screencast_bridge": {
+        "src": ["bridge/screencast_bridge.c", "bridge/liveview.c", "bridge/drone.c", "bridge/mdc.c"],
+        "use": ["usbvideo"],
+        "libs": ["dl", "m"]
+      }
+    }
+  },
+  "assets": ["assets/icon.rgba"],
+  "menu": [
+    { "label": "Screen Cast", "subtitle": "Stream to a PC over USB (connect within 30 s)", "icon": "assets/icon.rgba",
+      "run": "screencast_bridge", "args": [], "priority": 250 }
+  ],
+  "web": { "panel": "web/Panel.svelte" }
+}

@@ -25,10 +25,12 @@ const ALL_LINES = Math.ceil((2 * device.limits.log_bytes) / 40);
 
 export async function collectReport(dev: Device, o: { client: string; firmware: string | null; status: TgdStatus | null; host?: string[] }): Promise<Report> {
   const logs: Record<string, string> = { "tinkerglass.log": await log(dev, ALL_LINES).catch((e) => `(unreadable: ${e})`) };
-  const bridge = devPath("run", "pcdisplay/bridge.log");
-  for (const p of [`${bridge}.1`, bridge]) {
-    const r = await dev.sh(`cat ${shq(p)} 2>/dev/null`);
-    if (r.code === 0 && r.out) logs[p.split("/").slice(-2).join("/")] = r.out;
+  for (const mod of ["pcdisplay", "screencast"]) {
+    const bridge = devPath("run", `${mod}/${device.files.bridge_log}`);
+    for (const p of [`${bridge}.1`, bridge]) {
+      const r = await dev.sh(`cat ${shq(p)} 2>/dev/null`);
+      if (r.code === 0 && r.out) logs[p.split("/").slice(-2).join("/")] = r.out;
+    }
   }
   for (const f of ["last_crash", "last_boot"]) {
     const r = await dev.sh(`cat ${shq(devPath("state", f))} 2>/dev/null`);

@@ -315,10 +315,27 @@ export interface UsbInterface extends Pipe {
   readonly packetSize: number;
 }
 
+/** Devices whose video interface a pipe of this page holds. A second claimInterface() of the
+ *  same USBDevice succeeds without a claim of its own, so one mod's failed start would release
+ *  another's interface (PC Display and Screen Cast share it). */
+const videoHeld = new WeakSet<USBDevice>();
+
 /** Claim one tinkerglass interface (by class/subclass/protocol, never by number) of an open or
  *  closed device and make a pipe of its bulk pair. Other interfaces stay untouched (Chrome
  *  claims per interface, so the web app's ADB and another program's interfaces keep working). */
 export async function openInterface(dev: USBDevice, protocol: number, what = "interface"): Promise<UsbInterface> {
+  const video = protocol === USB_PROTOCOL.video;
+  if (video && videoHeld.has(dev)) throw new LinkError(`The goggles' ${what} is in use in this page (PC Display or Screen Cast): stop that first`);
+  if (video) videoHeld.add(dev);           // before the first await: two starts at once must not both pass
+  try {
+    return await claim(dev, protocol, what, () => { if (video) videoHeld.delete(dev); });
+  } catch (e) {
+    if (video) videoHeld.delete(dev);
+    throw e;
+  }
+}
+
+async function claim(dev: USBDevice, protocol: number, what: string, released: () => void): Promise<UsbInterface> {
   if (!dev.opened) await dev.open();
   if (!dev.configuration) await dev.selectConfiguration(1);
   const iface = dev.configuration!.interfaces.find((i) => {
@@ -358,6 +375,7 @@ export async function openInterface(dev: USBDevice, protocol: number, what = "in
       if (closed) return;
       closed = true;
       try { await dev.releaseInterface(iface.interfaceNumber); } catch { /* already gone */ }
+      released();
     },
   };
 }

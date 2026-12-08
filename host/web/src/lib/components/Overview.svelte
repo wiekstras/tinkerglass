@@ -264,7 +264,7 @@
   .chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px; font-size: 13px; font-weight: 600; background: var(--surface-2); color: var(--muted); }
   .chip.warn { background: var(--warn-soft); color: var(--warn); }
   .mods-layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 18px; align-items: start; }
-  .mods-rail { display: grid; gap: 10px; position: sticky; top: 16px; }
+  .mods-rail { display: grid; gap: 10px; }
   .mods-list { display: grid; gap: 4px; max-height: 62vh; overflow-y: auto; padding: 6px; border-radius: var(--r);
     background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); }
   .mod-item { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 10px 12px;
@@ -283,7 +283,6 @@
   .mods-pane.hidden { display: none; }
   @media (max-width: 760px) {
     .mods-layout { grid-template-columns: 1fr; }
-    .mods-rail { position: static; }
     .mods-list { max-height: 220px; }
   }
   /* scrolls sideways if it must, never up and down: the line is a shadow, the indicator and the

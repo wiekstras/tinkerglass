@@ -31,6 +31,8 @@ test("every log line of every level, both rotations, and the bridge's logs", asy
   mkdirSync(join(root, "data/vendor/tinkerglass/run/pcdisplay"), { recursive: true });
   writeFileSync(join(root, "data/vendor/tinkerglass/run/pcdisplay/bridge.log"), "1 bridge now\n");
   writeFileSync(join(root, "data/vendor/tinkerglass/run/pcdisplay/bridge.log.1"), "1 bridge before\n");
+  mkdirSync(join(root, "data/vendor/tinkerglass/run/screencast"), { recursive: true });
+  writeFileSync(join(root, "data/vendor/tinkerglass/run/screencast/bridge.log"), "1 casting\n");
   const host = ["connected (goggles)", "control link: no answer; retrying while the page is open"];
   const r = await collectReport(new FakeGoggles(root), { client: "test", firmware: "01.00.1600", status: null, host });
   const e = r.logs["tinkerglass.log"];
@@ -39,5 +41,6 @@ test("every log line of every level, both rotations, and the bridge's logs", asy
   assert.equal(e.split("\n").filter(Boolean).length, 901, "nothing cut, no level filtered");
   assert.equal(r.logs["pcdisplay/bridge.log"], "1 bridge now\n");
   assert.equal(r.logs["pcdisplay/bridge.log.1"], "1 bridge before\n");
+  assert.equal(r.logs["screencast/bridge.log"], "1 casting\n");
   assert.deepEqual(r.host, host, "the browser's own log travels with the report, whole");
 });

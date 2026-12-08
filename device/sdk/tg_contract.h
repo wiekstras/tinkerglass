@@ -22,6 +22,7 @@
 #define TG_PATH_RUN "/data/vendor/tinkerglass/run"
 #define TG_PATH_STAGE "/data/vendor/tinkerglass/stage"
 #define TG_PATH_UI_BINARY "/system/bin/dji_glasses"
+#define TG_PATH_DJI_LIB_DIR "/system/lib64"
 #define TG_PATH_SHELL "/system/bin/sh"
 #define TG_PATH_INPUT_DIR "/dev/input"
 #define TG_PATH_DEV_MEM "/dev/mem"
@@ -61,6 +62,8 @@
 #define TG_FILE_UI_BUSY "display/ui_busy"
 #define TG_FILE_SCREENCAP_REQ "display/screencap.req"
 #define TG_FILE_SCREENCAP "display/screencap.bgra"
+#define TG_FILE_VIDEO_LOCK "video.lock"
+#define TG_FILE_BRIDGE_LOG "bridge.log"
 #define TG_FILE_LAUNCH_REQ "menu/launch.req"
 #define TG_FILE_POPUP "display/popup"
 #define TG_FILE_POPUP_LOCK "display/popup.lock"
@@ -120,6 +123,16 @@
 #define TG_LIMIT_RAM_BYTES 33554432
 #define TG_LIMIT_SCREENCAP_SCALES_COUNT 3
 #define TG_LIMIT_SCREENCAP_SCALES { 1, 2, 4 }
+#define TG_LIMIT_SCREENCAST_FPS_MAX 30
+#define TG_LIMIT_SCREENCAST_FIRST_CLIENT_S 30
+#define TG_LIMIT_SCREENCAST_TAKEOVER_S 5
+#define TG_LIMIT_SCREENCAST_SEND_STALL_MS 2000
+#define TG_LIMIT_SCREENCAST_RECORD_MAX 16777216
+#define TG_LIMIT_LIVEVIEW_QUEUE_MAX 64
+#define TG_LIMIT_LIVEVIEW_QUEUE_BYTES 8388608
+#define TG_LIMIT_LIVEVIEW_AU_MAX 4194304
+#define TG_LIMIT_LIVEVIEW_EXTRA_MAX 256
+#define TG_LIMIT_LIVEVIEW_CLEAN_DIM_MAX 4096
 #define TG_LIMIT_HUB_CLIENTS_MAX 16
 #define TG_LIMIT_HUB_RESTART_MIN_MS 1000
 #define TG_LIMIT_HUB_RESTART_MAX_MS 60000
@@ -169,5 +182,36 @@
 
 #define TG_SCREEN_W 1920
 #define TG_SCREEN_H 1080
+
+#define TG_LIVEVIEW_CHANNEL "zv900_app_liveview_chn"
+#define TG_LIVEVIEW_DEVICE "local_mdc"
+#define TG_LIVEVIEW_CHANNEL_ID 1
+#define TG_LIVEVIEW_PRI 2
+#define TG_LIVEVIEW_PERIODIC 10
+#define TG_LIVEVIEW_BUFFER_TYPE 1
+#define TG_LIVEVIEW_BUFFER_SIZE 816
+#define TG_LIVEVIEW_BUFFER_SIZE2 16384
+#define TG_LIVEVIEW_MAX_BUFFER_COUNT 4
+#define TG_LIVEVIEW_ASYNC_RECEIVE 1
+#define TG_LIVEVIEW_RECEIVER_NAME "tinkerglass_screencast"
+#define TG_LIVEVIEW_FPS_HINT 60
+#define TG_LIVEVIEW_LIBS_COUNT 3
+#define TG_LIVEVIEW_LIBS { "libmdcbuffer.so", "libmdcclient.so", "libduml_hal.so" }
+#define TG_LIVEVIEW_CLEAN_CHANNEL "liveview_wlvdec_chn"
+#define TG_LIVEVIEW_CLEAN_CHANNEL_ID 10
+#define TG_LIVEVIEW_CLEAN_FALLBACK_CHANNEL "zv900_liveview_pigeon_chn"
+#define TG_LIVEVIEW_CLEAN_FALLBACK_CHANNEL_ID 1
+#define TG_LIVEVIEW_CLEAN_DEVICE "local_mdc"
+#define TG_LIVEVIEW_CLEAN_PRI 2
+#define TG_LIVEVIEW_CLEAN_PERIODIC 10
+#define TG_LIVEVIEW_CLEAN_BUFFER_TYPE 0
+#define TG_LIVEVIEW_CLEAN_BUFFER_SIZE 816
+#define TG_LIVEVIEW_CLEAN_BUFFER_SIZE2 16384
+#define TG_LIVEVIEW_CLEAN_MAX_BUFFER_COUNT 4
+#define TG_LIVEVIEW_CLEAN_ASYNC_RECEIVE 1
+#define TG_LIVEVIEW_CLEAN_RECEIVER_NAME "tinkerglass_screencast"
+#define TG_LIVEVIEW_CLEAN_FIRST_FRAME_MS 3000
+#define TG_LIVEVIEW_CLEAN_QUEUE_FRAMES 1
+#define TG_LIVEVIEW_CLEAN_FRAME_MAX 8388608
 
 #endif /* TG_CONTRACT_H */

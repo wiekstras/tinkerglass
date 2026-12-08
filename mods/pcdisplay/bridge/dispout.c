@@ -364,8 +364,8 @@ void dispout_reset_stale_3d(void) {
         if (!strncmp(l, "VOP 0:", 6)) { stale = strstr(l, " 1901 ") != NULL; break; }
     fclose(f);
     if (!stale) return;
-    /* in a child: the duss HAL starts threads, and the bridge forks its head-tracking
-     * helper later, which must happen before any thread exists */
+    /* in a child: the duss HAL starts threads in the process that loads it. The bridge calls
+     * this before its own threads, so the child inherits no lock another thread holds (the log's). */
     pid_t p = fork();
     if (p == 0) reset_3d_child();
     int st = -1;

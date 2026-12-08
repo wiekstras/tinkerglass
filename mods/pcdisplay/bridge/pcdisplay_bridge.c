@@ -1186,8 +1186,51 @@ int main(int argc, char **argv) {
 
     if (opt_port >= 0) vlog("pcdisplay_bridge (protocol v%d) starting (USB and TCP port %d, panel %dx%d)", EP_VERSION, opt_port, opt_fb_w, opt_fb_h);
     else vlog("pcdisplay_bridge (protocol v%d) starting (USB, panel %dx%d)", EP_VERSION, opt_fb_w, opt_fb_h);
-    if (opt_video && !opt_null_dec) {
-        dispout_reset_stale_3d();
+    pthread_t th, decode_th;
+    int startup_failed = 0, ls = -1, decode_started = 0, r;
+    /* Before any thread (the key thread, the USB pumps): its forked child must not inherit a lock
+     * another thread holds. It only undoes a killed stereo session's 3D timing. */
+    if (opt_video && !opt_null_dec) dispout_reset_stale_3d();
+    /* The key thread runs before the wait below so that Back cancels a queued launch; it only reads
+     * the buttons and takes no display resource. */
+    if (opt_back || opt_headtrack) {
+        r = pthread_create(&th, NULL, key_thread, NULL);
+        if (r != 0) {
+            vlog("key thread creation failed: %s", strerror(r));
+            startup_failed = 1;
+            goto shutdown;
+        }
+        pthread_detach(th);
+    }
+    /* The bridge holds the interface before it takes the display: while another program (Screen
+     * Cast) has it, or before the USB mode brings it up, the goggles' display stays as it is. A
+     * menu bridge waits for it (Back cancels), a session bridge (-1) that cannot have it exits.
+     * The interface stays open: the loop below reuses it. */
+    if (opt_video && !opt_null_dec && opt_port < 0) {
+        int told = 0;
+        while (!g_exit) {
+            char holder[96];
+            if (bulk_ready()) {
+                if (bulk_open("pcdisplay", holder, sizeof holder) >= 0) break;
+                if (errno != EBUSY) {
+                    /* the endpoints went away after bulk_ready, or the lock cannot be written */
+                    if (opt_once) { vlog("cannot open the USB video interface: %s; exiting", strerror(errno)); goto shutdown; }
+                    if (told != 3) { vlog("cannot open the USB video interface: %s; waiting for it", strerror(errno)); told = 3; }
+                } else if (opt_once) {
+                    vlog("the USB video interface is in use by %s; exiting", holder[0] ? holder : "another program");
+                    goto shutdown;
+                } else if (told != 1) {
+                    vlog("the USB video interface is in use by %s; waiting for it", holder[0] ? holder : "another program");
+                    told = 1;
+                }
+            } else {
+                if (opt_once) break;     /* the PC launched it over the control link: the mode is up, the endpoints follow */
+                if (told != 2) { vlog("the USB video interface is not there (tinkerglass USB mode); waiting for it"); told = 2; }
+            }
+            usleep(500000);
+        }
+    }
+    if (opt_video && !opt_null_dec && !g_exit) {
         if (gui_hide_begin() == 0) {
             g_gui_hidden = 1;
             snprintf(g_flag_path, sizeof(g_flag_path), "%s", hide_path(0));
@@ -1200,9 +1243,7 @@ int main(int argc, char **argv) {
     if (opt_headtrack && headtrack_start(on_pose) < 0)
         vlog("head tracking unavailable (no client thread)");
 
-    pthread_t th, decode_th;
-    int startup_failed = 0, ls = -1, decode_started = 0;
-    int r = pthread_create(&th, NULL, pose_thread, NULL);
+    r = pthread_create(&th, NULL, pose_thread, NULL);
     if (r != 0) {
         vlog("shutdown watcher thread creation failed: %s", strerror(r));
         startup_failed = 1;
@@ -1217,15 +1258,6 @@ int main(int argc, char **argv) {
             goto shutdown;
         }
         decode_started = 1;
-    }
-    if (opt_back || opt_headtrack) {
-        r = pthread_create(&th, NULL, key_thread, NULL);
-        if (r != 0) {
-            vlog("key thread creation failed: %s", strerror(r));
-            startup_failed = 1;
-            goto shutdown;
-        }
-        pthread_detach(th);
     }
     /* a session bridge (-1, started by the PC) skips the waiting screen: the PC connects
      * within a second, and its stream may need the decoder opened at its own size */
@@ -1251,15 +1283,25 @@ int main(int argc, char **argv) {
 
     /* The USB video interface (while the tinkerglass USB mode is up), and TCP with -p. The
      * interface is opened when it exists and re-armed after every session. A session bridge
-     * (-1) that no client reaches in FIRST_CLIENT_S gives the display back. */
-    int bulk_fd = -1, bulk_announced = 0, served = 0;
+     * (-1) that no client reaches in FIRST_CLIENT_S gives the display back. One that finds the
+     * interface in use by another program (Screen Cast) exits, and so does a menu bridge that has
+     * the display: a cast must not run while the waiting screen hides the goggles' GUI. */
+    int bulk_fd = -1, bulk_announced = 0, bulk_busy = 0, served = 0;
     uint64_t bulk_retry = 0, first_deadline = now_us() + FIRST_CLIENT_S * 1000000ull;
     while (!g_exit) {
         if (bulk_fd < 0 && now_us() >= bulk_retry && bulk_ready()) {
-            bulk_fd = bulk_open();
+            char holder[96];
+            bulk_fd = bulk_open("pcdisplay", holder, sizeof holder);
+            int busy = bulk_fd < 0 && errno == EBUSY;
             if (bulk_fd >= 0 && !bulk_announced) { vlog("USB video interface open"); bulk_announced = 1; }
             if (bulk_fd >= 0) ready_write();
             if (bulk_fd < 0) bulk_retry = now_us() + 1000000;
+            int give_up = opt_once || g_gui_hidden;
+            if (busy && !bulk_busy)
+                vlog("the USB video interface is in use by %s; %s", holder[0] ? holder : "another program",
+                     give_up ? "exiting" : "waiting for it");
+            bulk_busy = busy;
+            if (busy && give_up) break;
         }
         if (opt_once && !served && now_us() >= first_deadline) {
             vlog("no client within %d s; exiting", FIRST_CLIENT_S);

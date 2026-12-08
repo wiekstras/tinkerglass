@@ -13,7 +13,7 @@ mkdir -p "$OUT"
 export TG_RUN_DIR="$OUT/run"
 mkdir -p "$TG_RUN_DIR"
 CC="${HOST_CC:-gcc}"
-INC="-I$SRC -I$SRC/gen -I$ROOT/device/lib/nanopb -I$ROOT/device/sdk"
+INC="-I$SRC -I$SRC/gen -I$ROOT/device/lib/nanopb -I$ROOT/device/lib/usbvideo -I$ROOT/device/sdk"
 CF="-std=gnu11 -Wall -Wextra -Wno-unused-parameter -pthread -g"
 PB="$SRC/gen/eyepiece-rpc.pb.c $ROOT/device/lib/nanopb/pb_common.c $ROOT/device/lib/nanopb/pb_encode.c $ROOT/device/lib/nanopb/pb_decode.c"
 
@@ -24,8 +24,6 @@ for t in overlay_pool dispout_argb dispout_ownership; do
 done
 $CC $CF $INC "$HERE/packed_alpha_test.c" "$SRC/yuv2bgra.c" $PB -o "$OUT/color-test"
 "$OUT/color-test"
-$CC $CF $INC "$HERE/usb_bulk_test.c" -o "$OUT/usb-bulk-test"
-"$OUT/usb-bulk-test"
 
 # protocol tests against the host bridge
 bash "$SRC/build.sh" "$OUT" >/dev/null

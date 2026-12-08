@@ -212,7 +212,9 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
   let tail: Promise<void> = Promise.resolve();
   const writer = {
     write: (b: Uint8Array) => (tail = tail.then(() => video.send(b))),
-    close: async () => { await tail.catch(() => {}); await video.close(); },
+    // a bridge that stopped reading holds the queued writes: the interface goes back regardless
+    // (this page refuses another video pipe until it does)
+    close: async () => { await Promise.race([tail.catch(() => {}), new Promise((ok) => setTimeout(ok, 1000))]); await video.close(); },
   };
 
   let running = true;
@@ -372,7 +374,7 @@ export async function startStream(o: StreamOptions): Promise<StreamHandle> {
     readerAbort?.();
     media.getTracks().forEach(t => t.stop());
     try { encoder.close(); } catch { /* ignore */ }
-    try { await send(encode.control(CONTROL.QUIT)); } catch { /* ignore */ }   // the -1 bridge exits → UI restored
+    void send(encode.control(CONTROL.QUIT));   // the -1 bridge exits → UI restored; the close waits for it, bounded
     try { await writer.close(); } catch { /* ignore */ }   // releases the video interface
     o.onStop?.(reason);
   }
