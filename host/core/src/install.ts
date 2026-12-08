@@ -1,7 +1,7 @@
 // Install, update (= reinstall), "try" (RAM until reboot), uninstall.
 // The same code runs in the web app and in `tg install` / `tg dev push`.
 import type { Bundle } from "./bundle.ts";
-import { device, devPath, STAGE_TGD, type FirmwareInfo } from "./contract.ts";
+import { device, devPath, type FirmwareInfo } from "./contract.ts";
 import { retrying, shq, shOk, sleep, type Device } from "./device.ts";
 import { tgd, tgdOk, isHealthy, journal, log as tgdLog, start, status, suspect, switchUsb, type TgdStatus } from "./tgd.ts";
 import { detectLegacy, removeLegacy } from "./legacy.ts";
@@ -69,21 +69,10 @@ export interface InstallResult {
   suspect?: string | null;
 }
 
-/** The only directories host code creates: the upload area, before tgd is on
- *  the goggles. data_root and stage get the contract's data mode (the ADB shell
- *  has umask 000); tgd normalises data_root again with the rest of the tree
- *  (commit, every start), and removes the stage after a commit. */
-export function stageScript(dirs: string[]): string {
-  const m = device.tree.data.mode, root = shq(device.paths.data_root), stage = shq(device.paths.stage);
-  return `umask 022; { [ -d ${root} ] || mkdir -m ${m} ${root}; } && rm -rf ${stage} && mkdir -m ${m} ${stage}` +
-    (dirs.length ? ` && mkdir -p ${dirs.map(shq).join(" ")}` : "");
-}
-
-async function upload(dev: Device, plan: Plan, opts: InstallOpts): Promise<void> {
-  const stage = device.paths.stage;
+async function upload(dev: Device, stage: string, plan: Plan, opts: InstallOpts): Promise<void> {
   const dirs = new Set<string>([`${stage}/files`]);
   for (const f of plan.files) dirs.add(`${stage}/files/${f.path}`.replace(/\/[^/]+$/, ""));
-  await shOk(dev, stageScript([...dirs]));
+  await shOk(dev, `umask 022; mkdir -p ${[...dirs].map(shq).join(" ")}`);
   let done = 0;
   const total = plan.files.reduce((s, f) => s + f.data.length, 0);
   for (const f of plan.files) {
@@ -92,7 +81,24 @@ async function upload(dev: Device, plan: Plan, opts: InstallOpts): Promise<void>
     opts.progress?.(done, total);
   }
   await dev.push(`${stage}/${device.files.index}`, new TextEncoder().encode(plan.index), 0o644);
-  await shOk(dev, `chmod 755 ${shq(STAGE_TGD)}`);
+  await shOk(dev, `chmod 755 ${shq(`${stage}/files/${device.files.tgd}`)}`);
+}
+
+async function uploadAndCommit(dev: Device, plan: Plan, opts: InstallOpts) {
+  const ram = opts.target === "ram", stage = devPath("uploads", crypto.randomUUID());
+  const m = device.tree.data.mode, root = shq(device.paths.data_root), uploads = shq(device.paths.uploads);
+  await shOk(dev, `umask 022; [ ! -L ${root} ] && mkdir -p -m ${m} ${root} && [ ! -L ${uploads} ] && mkdir -p -m ${m} ${uploads} && mkdir -m ${m} ${shq(stage)}`);
+  try {
+    await upload(dev, stage, plan, opts);
+    opts.step?.("commit");
+    opts.log(ram ? "installing into RAM…" : "installing (atomic swap, /vendor read-only afterwards)…");
+    const commit = await tgd(dev, `commit ${shq(stage)}${ram ? " --ram" : ""}`, `${stage}/files/${device.files.tgd}`);
+    if (!commit.ok) throw new Error(`install failed: ${commit.error}`);
+    return commit;
+  } catch (e) {
+    await dev.sh(`[ ! -L ${root} ] && [ ! -L ${uploads} ] && rm -rf ${shq(stage)}`).catch(() => {});
+    throw e;
+  }
 }
 
 /** How a host switches the goggles into the tinkerglass USB mode, the same in `tg` and the web
@@ -188,12 +194,13 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
 
   opts.step?.("upload");
   log(`uploading ${plan.files.length} files…`);
-  await upload(dev, plan, opts);
-
-  opts.step?.("commit");
-  log(ram ? "installing into RAM…" : "installing (atomic swap, /vendor read-only afterwards)…");
-  const commit = await tgd(dev, `commit ${shq(device.paths.stage)}${ram ? " --ram" : ""}`, STAGE_TGD);
-  if (!commit.ok) throw new Error(`install failed: ${commit.error}`);
+  const commit = await uploadAndCommit(dev, plan, opts);
+  if (!ram && (typeof commit.install_id !== "string" || !/^[0-9a-f]{32}$/.test(commit.install_id))) {
+    const error = "version committed, but this tgd did not return an install ID; not starting, settling or reverting it";
+    log(error);
+    return { ok: false, plan, status: await status(dev).catch(() => null), rolledBack: false, error };
+  }
+  const receipt = `${shq(plan.dir)} ${shq(String(commit.install_id))}`;
   const previous = typeof commit.previous === "string" ? commit.previous : null;
   await journal(dev, `${ram ? "RAM install" : "install"} ${plan.dir} (${plan.mods.map((m) => m.manifest.id).join(",")}) by ${opts.client ?? "host"}`);
 
@@ -236,22 +243,20 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
       // start at power-on may have been turned off while the check ran (turning it on waits for it)
       const arm = plan.bootStart && (opts.bootStartWanted?.() ?? true);
       if (plan.bootStart && !arm) log("start at power-on was turned off during the check: leaving it off");
-      // one locked step, only while this install is current: a later install's rollback target
-      // and boot start stay its own; a tgd from before `settle` refuses it
-      const st = await retrying(dev, () => tgd(dev, `settle ${shq(plan.dir)} ${arm ? "arm" : "disarm"}`), 4, log);
-      if (!st.ok) {
-        const error = `${plan.dir} started healthy but was not settled: ${st.error}`;
+      const st = await retrying(dev, () => tgd(dev, `settle ${receipt} ${arm ? "arm" : "disarm"}`), 4, log);
+      if ("cleanup" in st && st.cleanup) log(`version retirement: cleanup ${String(st.cleanup)}`);
+      if (!st.ok || st.boot !== (arm ? "armed" : "off")) {
+        const why = st.ok ? `requested boot setting not confirmed (got ${String(st.boot)})` : st.error;
+        const error = `${plan.dir} started healthy but was not settled: ${why}`;
         log(error);
         return { ok: false, plan, status: await status(dev).catch(() => null), rolledBack: false, error };
       }
-      if (previous) {
+      if (previous && !st.cleanup) {
         const left = await status(dev).catch(() => null);
-        log(st.cleanup ? `previous version not retired: cleanup ${String(st.cleanup)}`
-          : left?.other_versions.includes(previous) ? `kept the previous version ${previous}: a program from it still runs`
+        log(left?.other_versions.includes(previous) ? `kept the previous version ${previous}: a program from it still runs`
           : `retired the previous version ${previous}: an install after the goggles restart deletes it`);
       }
-      log(st.boot === "armed" ? "boot start armed: the next normal boot starts the platform"
-        : st.boot === "off" ? "boot start off" : `boot start unchanged: ${String(st.boot)}`);
+      log(arm ? "boot start armed: the next normal boot starts the platform" : "boot start off");
     }
     log(`${plan.dir} is running and healthy`);
     return { ok: true, plan, status: await status(dev), rolledBack: false };
@@ -263,9 +268,7 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
   let rolledBack = false, rollbackError: string | undefined;
   if (previous && !ram) {
     log(`rolling back to ${previous}…`);
-    // tgd stops the session itself, only after checking that this install is still current;
-    // a tgd from before `revert` refuses it, as it would an unknown command
-    const rb = await tgd(dev, `revert ${shq(plan.dir)} ${shq(previous)}`);
+    const rb = await tgd(dev, `revert ${receipt} ${shq(previous)}`);
     rolledBack = "swapped" in rb && rb.swapped === true;
     if (!rb.ok) {
       rollbackError = `rollback: ${rb.error}`;

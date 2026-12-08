@@ -40,7 +40,6 @@ export const TGD = `${device.paths.current}/${device.files.tgd}`;
  * production units ("[sec_debug_state:206] secure debug value 0x0") and waits for a debug
  * password; ENV=/dev/null gives the shell an empty rc instead, and PS1 a prompt. */
 export const INTERACTIVE_SHELL = `ENV=/dev/null PS1='tg:$PWD # ' exec ${device.paths.shell} -i`;
-export const STAGE_TGD = `${device.paths.stage}/files/${device.files.tgd}`;
 
 /** Formal version from the module build (ro.dji.build.version; the control link reports it joined with
  *  ro.build.display.id as "a|b", so only the part before "|" counts), when ADB is

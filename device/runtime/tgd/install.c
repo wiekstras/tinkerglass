@@ -75,16 +75,42 @@ static void vendor_root(char *out, size_t n) { tgc_path(out, n, TG_PATH_VENDOR_R
 
 static long long vendor_free(void) { return plat_free_bytes(TG_PATH_VENDOR_MOUNT); }
 
-/* Held until exit by every command that changes the install: two hosts can run tgd at once
- * (one adb server). /vendor itself is locked, it outlives every file of ours. */
-static int lock_vendor(void) {
+static int new_install_id(char id[33]) {
+    unsigned char bytes[16];
+    if (getentropy(bytes, sizeof bytes) < 0) return -1;
+    for (size_t i = 0; i < sizeof bytes; i++) snprintf(id + 2 * i, 3, "%02x", bytes[i]);
+    char p[TGC_PATH_MAX], why[300];
+    const char *dirs[] = { TG_PATH_DATA_ROOT, TG_PATH_STATE };
+    for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; i++) {
+        tgc_path(p, sizeof p, dirs[i]);
+        if (tree_dir(p, TG_TREE_DATA_MODE, TG_TREE_DATA_LABEL, 1, 0, why, sizeof why) < 0) return -1;
+    }
+    char marker[TGC_PATH_MAX], record[48];
+    PJ(marker, TG_PATH_STATE, TG_FILE_INSTALL_ID);
+    snprintf(record, sizeof record, "%s %s\n", g_ram ? "ram" : "vendor", id);
+    return tgc_write_str(marker, record) < 0 ? -1 : tgc_fsync_dir(p);
+}
+
+static int matches_install(const char *id) {
+    char p[TGC_PATH_MAX], value[48], want[48];
+    if (strlen(id) != 32) return 0;
+    snprintf(want, sizeof want, "%s %s\n", g_ram ? "ram" : "vendor", id);
+    PJ(p, TG_PATH_STATE, TG_FILE_INSTALL_ID);
+    return tgc_read(p, value, sizeof value) == (long)strlen(want) && !strcmp(value, want);
+}
+
+int tgd_lock_vendor(int shared) {
     char vm[TGC_PATH_MAX];
     tgc_path(vm, sizeof vm, TG_PATH_VENDOR_MOUNT);
     int fd = open(vm, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return -1;
-    while (flock(fd, LOCK_EX) < 0)
+    while (flock(fd, shared ? LOCK_SH : LOCK_EX) < 0)
         if (errno != EINTR) { close(fd); return -1; }
-    /* a lease probe can be broken just before its close */
+    return fd;
+}
+
+static int lock_vendor(void) {
+    if (tgd_lock_vendor(0) < 0) return -1;
     return signal(SIGIO, SIG_IGN) == SIG_ERR ? -1 : 0;
 }
 
@@ -433,6 +459,8 @@ int cmd_commit(const char *stage_arg, int ram) {
         }
         tgc_fsync_dir(root);
     }
+    char id[33];
+    if (!fail && new_install_id(id) < 0) { fail = 1; what = "record install ID"; }
     /* the boot rc is inert until `tgd arm` plants the trigger; a RAM install
      * must not leave one behind, its /vendor tree disappears on reboot */
     if (!fail && !ram && x.rc[0]) {
@@ -466,7 +494,7 @@ int cmd_commit(const char *stage_arg, int ram) {
     idx_free(&x);
     if (fail) return tgd_fail("commit failed: %s%s", what, ro_fail ? "; /vendor is NOT read-only" : "");
     if (ro_fail) return tgd_fail("installed, but /vendor is NOT read-only");
-    printf("{\"ok\":true,\"dir\":\"%s\",\"previous\":", dirname);
+    printf("{\"ok\":true,\"dir\":\"%s\",\"install_id\":\"%s\",\"previous\":", dirname, id);
     tgc_json_str(stdout, prev[0] && strcmp(prev, dirname) ? prev : NULL);
     printf(",\"boot_start\":%s,\"ram\":%s,\"tree\":", has_rc && !ram ? "true" : "false", ram ? "true" : "false");
     tgc_json_str(stdout, terr[0] ? terr : NULL);
@@ -474,7 +502,7 @@ int cmd_commit(const char *stage_arg, int ram) {
     return 0;
 }
 
-int cmd_finalize(const char *expect, int arm) {
+int cmd_finalize(const char *expect, const char *id, int arm) {
     char cur[96];
     if (lock_vendor() < 0) return tgd_fail("cannot lock /vendor: %s", strerror(errno));
     g_ram = tgd_is_ram();
@@ -482,18 +510,20 @@ int cmd_finalize(const char *expect, int arm) {
     if (tgd_current_dir(cur, sizeof cur) < 0) return tgd_fail("cannot read %s: %s", TG_PATH_CURRENT, strerror(errno));
     if (!cur[0]) return tgd_fail("nothing installed");
     if (expect && strcmp(cur, expect)) return tgd_fail("current is %s, not %s: a later install replaced it", cur, expect);
+    if (id && !matches_install(id)) return tgd_fail("a later install replaced it, or the install ID is missing");
     if (vendor_rw() < 0) { vendor_ro(); return tgd_fail("cannot remount /vendor read-write"); }
     int clean = prune_versions(cur, NULL, PRUNE_RETIRE, NULL) == 0;
     if (vendor_ro() < 0) return tgd_fail("%s/vendor is NOT read-only", clean ? "" : "cleanup failed (see the log); ");
     /* /vendor is read-only again: a cleanup failure is a warning, the install stands */
     char berr[300] = "";
-    if (expect && tgd_arm(arm, berr, sizeof berr) == 0) snprintf(berr, sizeof berr, "%s", arm ? "armed" : "off");
-    printf("{\"ok\":true,\"kept\":\"%s\",\"cleanup\":", cur);
+    int boot_failed = expect && tgd_arm(arm, berr, sizeof berr) < 0;
+    printf("{\"ok\":%s,\"kept\":\"%s\",\"cleanup\":", boot_failed ? "false" : "true", cur);
     tgc_json_str(stdout, clean ? NULL : "failed (see the log)");
     printf(",\"boot\":");
-    tgc_json_str(stdout, expect ? berr : NULL);
+    tgc_json_str(stdout, expect && !boot_failed ? (arm ? "armed" : "off") : NULL);
+    if (boot_failed) { printf(",\"error\":"); tgc_json_str(stdout, berr); }
     printf("}\n");
-    return 0;
+    return boot_failed ? 1 : 0;
 }
 
 /* `swapped` tells the installer whether `current` changed, also when the command failed. */
@@ -505,7 +535,7 @@ static int rollback_result(int swapped, const char *current, const char *err) {
     return err ? 1 : 0;
 }
 
-int cmd_rollback(const char *from, const char *to) {
+int cmd_rollback(const char *from, const char *id, const char *to) {
     char cur[96], other[96] = "", root[TGC_PATH_MAX];
     if (lock_vendor() < 0) return tgd_fail("cannot lock /vendor: %s", strerror(errno));
     g_ram = tgd_is_ram();
@@ -515,6 +545,7 @@ int cmd_rollback(const char *from, const char *to) {
     if (tgd_current_dir(cur, sizeof cur) < 0) return tgd_fail("cannot read %s: %s", TG_PATH_CURRENT, strerror(errno));
     if (from && strcmp(cur, from))
         return tgd_fail("current is %s, not %s: a later install replaced it", cur[0] ? cur : "nothing", from);
+    if (id && !matches_install(id)) return tgd_fail("a later install replaced it, or the install ID is missing");
     DIR *d = opendir(root);
     if (!d) return tgd_fail("cannot list %s: %s", root, strerror(errno));
     struct dirent *e;
@@ -527,6 +558,9 @@ int cmd_rollback(const char *from, const char *to) {
     closedir(d);
     if (n != 1) return tgd_fail(n ? "more than one other version" : "no previous version to roll back to");
     if (from && tgd_stop_to_stock() < 0) return tgd_fail("session did not stop");
+    char marker[TGC_PATH_MAX];
+    PJ(marker, TG_PATH_STATE, TG_FILE_INSTALL_ID);
+    if (unlink(marker) < 0 && errno != ENOENT) return tgd_fail("cannot clear install ID: %s", strerror(errno));
     if (vendor_rw() < 0) { vendor_ro(); return rollback_result(0, cur, "cannot remount /vendor read-write"); }
     int sw = swap_current(other);
     if (sw >= 0) prune_versions(other, NULL, PRUNE_RETIRE, NULL);
@@ -540,9 +574,6 @@ int cmd_rollback(const char *from, const char *to) {
     return rollback_result(1, other, NULL);
 }
 
-/* Everything goes but the versions: idle ones are retired, busy ones stay published (a session
- * may have started since the stop); without `current` or a boot rc both are inert, and a later
- * tgd retires or deletes them. Anything version-like that tgd doesn't recognise stays too. */
 static int rm_vendor_tree(const char *root, int *left) {
     char cur[TGC_PATH_MAX];
     tgc_path(cur, sizeof cur, TG_PATH_CURRENT);
@@ -588,7 +619,7 @@ int cmd_uninstall(int purge) {
     }
 
     /* user config and data stay unless purged; state, run and stage go */
-    const char *gone[] = { TG_PATH_STATE, TG_PATH_RUN, TG_PATH_STAGE };
+    const char *gone[] = { TG_PATH_STATE, TG_PATH_RUN, TG_PATH_STAGE, TG_PATH_UPLOADS };
     for (size_t i = 0; i < sizeof gone / sizeof gone[0]; i++) {
         char p[TGC_PATH_MAX];
         tgc_path(p, sizeof p, gone[i]);

@@ -28,6 +28,7 @@ int tgd_current_dir(char *out, int n);
 void tgd_build_id(char *out, int n);
 /* 1 while the vendor root is the RAM install tmpfs (install.c). */
 int tgd_is_ram(void);
+int tgd_lock_vendor(int shared);
 /* Ask a running session to stop and wait. 0 when stopped (or none ran). */
 int tgd_session_stop(int timeout_ms);
 /* tgd_session_stop, then the stock UI back if it isn't running. 0 when stopped. */
@@ -75,14 +76,10 @@ int cmd_session(int boot, int detach);
 /* selinux.c: 0 when the kernel is permissive now, -1 (logged) otherwise */
 int selinux_boot_permissive(void);
 int cmd_commit(const char *stage, int ram);
-/* expect NULL: `finalize`. Else `settle`: refused unless expect is current, then boot start set
- * to `arm` (1/0) under the same lock. */
-int cmd_finalize(const char *expect, int arm);
+int cmd_finalize(const char *expect, const char *id, int arm);
 /* arm/disarm boot start; -1 with err */
 int tgd_arm(int on, char *err, size_t n);
-/* from/to NULL: back to the one other version. Else only while `from` is current, stopping the
- * session after that check. */
-int cmd_rollback(const char *from, const char *to);
+int cmd_rollback(const char *from, const char *id, const char *to);
 int cmd_uninstall(int purge);
 int cmd_leave_ram(void);
 /* usb.c: the tinkerglass USB mode */

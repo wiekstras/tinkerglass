@@ -88,8 +88,37 @@ test("fresh install: staged, committed, started, healthy; no config written (the
   assert.equal(s?.session.running, true);
   assert.deepEqual(s?.mods?.map((m) => m.id), ["core.display", "background"]);
   assert.ok(!existsSync(join(dev.root, "data/vendor/tinkerglass/config/background.conf")));
-  assert.ok(!existsSync(join(dev.root, "data/vendor/tinkerglass/stage")));
+  assert.deepEqual(readdirSync(join(dev.root, "data/vendor/tinkerglass/uploads")), []);
   assert.ok(!dev.commands.some((c) => /\/data\/local\/tmp|natartos/.test(c)), "nothing uses /data/local/tmp, no natartos lookup");
+});
+
+test("a second uploader cannot replace the first uploader's staged files", async () => {
+  const one = await goggles(), two = new FakeGoggles(one.root);
+  await connected(two);
+  const firstPush = one.push.bind(one), opts = { firmware: fw, target: "vendor" as const, log: quiet };
+  const plan = { mods: [], bootStart: false };
+  const other = await bundle("0.2.0");
+  two.push = async () => { throw Error("upload interrupted"); };
+  one.push = async (...args) => {
+    await firstPush(...args);
+    one.push = firstPush;
+    await assert.rejects(() => install(two, other, plan, opts), /upload interrupted/);
+  };
+  const res = await install(one, await bundle("0.1.0"), plan, opts);
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.status?.version, "0.1.0");
+});
+
+test("a real commit without an install ID never falls back to unguarded finish commands", async () => {
+  const dev = await goggles(), shell = dev.sh.bind(dev);
+  dev.sh = async (cmd) => {
+    const r = await shell(cmd);
+    return cmd.includes(" commit ") ? { ...r, out: r.out.replace(/"install_id":"[a-f0-9]+",/, "") } : r;
+  };
+  const res = await install(dev, await bundle("0.1.0"), { mods: [], bootStart: true }, { firmware: fw, target: "vendor", log: quiet });
+  assert.equal(res.ok, false);
+  assert.match(String(res.error), /did not return an install ID/);
+  assert.ok(!dev.commands.some(c => / (start|settle|finalize|arm|revert|rollback)\b/.test(c)));
 });
 
 test("SELinux: switched once, when the connection opens; no operation probes or switches it again", async () => {
@@ -171,6 +200,30 @@ test("a healthy update whose settle leaves /vendor writable fails, and nothing a
   assert.match(String(res.error), /not settled: .*NOT read-only/);
   assert.equal(res.suspect, undefined);
   assert.ok(!lines.some((l) => /boot start|is running and healthy/.test(l)), lines.join("\n"));
+});
+
+for (const arm of [true, false]) test(`healthy install reports failed ${arm ? "arm" : "disarm"} without rollback`, async () => {
+  const dev = await goggles(), state = join(dev.root, "data/vendor/tinkerglass/state");
+  const res = await install(dev, await bundle("0.1.0"), { mods: [], bootStart: arm }, {
+    firmware: fw, target: "vendor", log: quiet,
+    step: s => { if (s === "finish") {
+      if (arm) writeFileSync(join(state, "disabled"), "on");
+      else mkdirSync(join(state, "armed"));
+    } },
+  });
+  assert.equal(res.ok, false);
+  assert.match(String(res.error), arm ? /healthy.*kill switch/ : /healthy.*armed/);
+  assert.equal(res.rolledBack, false);
+  assert.equal(res.status?.session.running, true);
+});
+
+test("a successful settle reply must confirm the requested boot setting", async () => {
+  const dev = await goggles(), shell = dev.sh.bind(dev);
+  dev.sh = cmd => cmd.includes(" settle ") ? Promise.resolve({ out: '{"ok":true,"boot":"off"}', code: 0 }) : shell(cmd);
+  const res = await install(dev, await bundle("0.1.0"), { mods: [], bootStart: true }, { firmware: fw, target: "vendor", log: quiet });
+  assert.equal(res.ok, false);
+  assert.match(String(res.error), /healthy.*not confirmed/);
+  assert.equal(res.rolledBack, false);
 });
 
 test("uninstall keeps settings; the version that ran stays inert on /vendor until a later boot", async () => {

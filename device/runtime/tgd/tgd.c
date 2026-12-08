@@ -9,11 +9,7 @@
  *   tgd commit <stage> [--ram]  install the staged version (atomic swap); --ram:
  *                             into a tmpfs over /vendor/tinkerglass (until reboot)
  *   tgd finalize              retire the versions other than current
- *   tgd settle <dir> arm|disarm  the installer's finish after a healthy start: only while <dir>
- *                             is current, finalize and set boot start (older tgd reject it)
  *   tgd rollback              swap back to the one other version
- *   tgd revert <from> <to>    the installer's rollback: only while <from> is current, then
- *                             stops the session and swaps to <to> (older tgd reject it)
  *   tgd uninstall [--purge]   remove everything we installed
  *   tgd leave-ram             end a RAM try now (as a restart would)
  *   tgd arm | disarm          boot start on/off (plants/removes the /cache trigger)
@@ -350,7 +346,7 @@ int tgd_arm(int on, char *err, size_t n) {
     char p[TGC_PATH_MAX];
     PJ(p, TG_PATH_STATE, TG_FILE_ARMED);
     if (!on) {
-        unlink(p);
+        if (unlink(p) < 0 && errno != ENOENT) { snprintf(err, n, "cannot remove armed marker: %s", strerror(errno)); return -1; }
         if (boot_trigger_remove() < 0) { snprintf(err, n, "boot start disarmed, but /cache could not be cleaned"); return -1; }
         tgc_log('I', "tgd", "boot start disarmed");
         return 0;
@@ -466,7 +462,7 @@ static int cmd_power(const char *what) {
 
 static void usage(void) {
     fputs("usage: tgd boot|start [--detach]|stop|status|log [-n N]|commit <stage> [--ram]|\n"
-          "           finalize|settle <dir> arm|disarm|rollback|revert <from> <to>|uninstall [--purge]|leave-ram|arm|disarm|safe on|off|usb [on|off]|\n"
+          "           finalize|settle <dir> <install-id> arm|disarm|rollback|revert <from> <install-id> <to>|uninstall [--purge]|leave-ram|arm|disarm|safe on|off|usb [on|off]|\n"
           "           power reboot|off|config get|set <mod> [key=value ...]|journal <text>|version\n",
           stderr);
 }
@@ -519,14 +515,14 @@ int main(int argc, char **argv) {
         if (argc < 3) { usage(); return 2; }
         return cmd_commit(argv[2], has & 8);
     }
-    if (!strcmp(c, "finalize") && argc == 2) return cmd_finalize(NULL, -1);
-    if (!strcmp(c, "settle") && argc == 4 && (!strcmp(argv[3], "arm") || !strcmp(argv[3], "disarm")))
-        return cmd_finalize(argv[2], !strcmp(argv[3], "arm"));
+    if (!strcmp(c, "finalize") && argc == 2) return cmd_finalize(NULL, NULL, -1);
+    if (!strcmp(c, "settle") && argc == 5 && (!strcmp(argv[4], "arm") || !strcmp(argv[4], "disarm")))
+        return cmd_finalize(argv[2], argv[3], !strcmp(argv[4], "arm"));
     /* exact operands: a caller of an older syntax must not get an unguarded rollback */
-    if ((!strcmp(c, "rollback") && argc == 2) || (!strcmp(c, "revert") && argc == 4) || !strcmp(c, "uninstall")) {
+    if ((!strcmp(c, "rollback") && argc == 2) || (!strcmp(c, "revert") && argc == 5) || !strcmp(c, "uninstall")) {
         if (leave_vendor_image(argv) < 0) return tgd_fail("cannot copy tgd out of /vendor to run %s", c);
         if (!strcmp(c, "uninstall")) return cmd_uninstall(has & 4);
-        return !strcmp(c, "revert") ? cmd_rollback(argv[2], argv[3]) : cmd_rollback(NULL, NULL);
+        return !strcmp(c, "revert") ? cmd_rollback(argv[2], argv[3], argv[4]) : cmd_rollback(NULL, NULL, NULL);
     }
     if (!strcmp(c, "leave-ram")) return cmd_leave_ram();
     if (!strcmp(c, "arm")) return cmd_arm(1);

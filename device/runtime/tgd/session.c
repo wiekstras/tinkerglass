@@ -443,6 +443,8 @@ int cmd_session(int boot, int detach) {
     char p[TGC_PATH_MAX], err[300];
 
     if (detach && daemonize() < 0) return tgd_fail("cannot detach: %s", strerror(errno));
+    int admission = tgd_lock_vendor(1);
+    if (admission < 0) return tgd_fail("cannot lock /vendor for session admission: %s", strerror(errno));
     signal(SIGTERM, on_term);
     signal(SIGINT, on_term);
     signal(SIGPIPE, SIG_IGN);
@@ -579,6 +581,7 @@ int cmd_session(int boot, int detach) {
     int expected = 0;
     tgd_cores cores;
     char *preload = load_version(&x, &expected, &cores, real);
+    close(admission);
     idx_free(&x);
     if (!preload) {
         tgc_log('E', "tgd", "%s: cannot resolve %s", mode, TG_PATH_CURRENT);

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
@@ -109,6 +109,7 @@ function tgd(r: Root, ...args: string[]): { ok: boolean; [k: string]: unknown } 
 
 const read = (r: Root, p: string) => (existsSync(join(r.dir, p)) ? readFileSync(join(r.dir, p), "utf8") : "");
 const ctl = (r: Root) => read(r, "props/ctl.log");
+const installId = (r: Root) => read(r, "data/vendor/tinkerglass/state/install_id").trim().split(" ")[1];
 const vendorRo = (r: Root) => !existsSync(join(r.dir, "mounts/vendor.rw"));
 const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
 
@@ -149,6 +150,52 @@ function memWord(r: Root, at: number): number {
 // ---- install transaction -------------------------------------------------------
 
 describe("commit", () => {
+  test("two same-content commits cannot settle or revert on each other's behalf", () => {
+    const r = makeRoot();
+    const a = tgd(r, "commit", stage(r, { version: "0.1.0" }));
+    const keep = openSync(join(r.dir, "vendor/tinkerglass", String(a.dir), "index"), "r");
+    try {
+      const first = tgd(r, "commit", stage(r, { version: "0.2.0" }));
+      const latest = tgd(r, "commit", stage(r, { version: "0.2.0" }));
+      assert.equal(latest.dir, first.dir);
+      assert.notEqual(latest.install_id, first.install_id);
+      const args = (c: typeof first) => [String(c.dir), String(c.install_id)];
+      assert.equal(tgd(r, "revert", ...args(first), String(a.dir)).ok, false);
+      assert.equal(tgd(r, "settle", ...args(latest), "disarm").ok, true);
+      assert.equal(tgd(r, "settle", ...args(first), "arm").ok, false);
+      assert.equal(tgd(r, "status").armed, false);
+    } finally { closeSync(keep); }
+  });
+
+  test("a start at admission while uninstall is removing the install leaves no supervisor", async () => {
+    const r = makeRoot(), tag = join(r.dir, CACHE, "upgrade_info");
+    assert.equal(tgd(r, "commit", stage(r)).ok, true);
+    mkdirSync(dirname(tag), { recursive: true });
+    assert.equal(spawnSync("mkfifo", [tag]).status, 0);
+    const remove = spawn(TGD, ["uninstall"], { env: r.env, stdio: "ignore" });
+    let writer: number | undefined, start: ChildProcess | undefined;
+    try {
+      await until(() => {
+        try { writer = openSync(tag, constants.O_WRONLY | constants.O_NONBLOCK); return true; }
+        catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENXIO") throw e; return false; }
+      });
+      start = session(r, "start");
+      const fds = `/proc/${start.pid}/fd`;
+      await until(() => read(r, "ui.log").length > 0 || readdirSync(fds).some(fd => {
+        try { return readlinkSync(join(fds, fd)) === join(r.dir, "vendor"); }
+        catch { return false; }
+      }));
+      closeSync(writer!); writer = undefined;
+      assert.equal(await exited(remove), 0);
+      await until(() => start!.exitCode !== null || read(r, "ui.log").length > 0);
+      assert.notEqual(start.exitCode, null, "no session survives removal of its lock");
+      assert.equal(existsSync(join(r.dir, "data/vendor/tinkerglass/run/session.lock")), false);
+    } finally {
+      if (writer !== undefined) closeSync(writer);
+      if (start && start.exitCode === null) { start.kill(); await exited(start); }
+      await exited(remove);
+    }
+  });
   test("installs, swaps current, leaves /vendor read-only, creates data dirs", () => {
     const r = makeRoot();
     const res = tgd(r, "commit", stage(r));
@@ -226,11 +273,11 @@ describe("commit", () => {
     const r = makeRoot();
     const a = tgd(r, "commit", stage(r, { version: "0.1.0" })).dir;
     const b = tgd(r, "commit", stage(r, { version: "0.2.0" })).dir;
-    const stale = tgd(r, "revert", String(a), String(b));
+    const stale = tgd(r, "revert", String(a), installId(r), String(b));
     assert.equal(stale.ok, false);
     assert.match(String(stale.error), /a later install replaced it/);
     writeFileSync(join(r.dir, "mounts/ro-fail"), "");
-    const res = tgd(r, "revert", String(b), String(a));
+    const res = tgd(r, "revert", String(b), installId(r), String(a));
     assert.deepEqual([res.ok, res.swapped, res.current], [false, true, a]);
     assert.match(String(res.error), /rolled back, but \/vendor is NOT read-only/);
   });
@@ -246,7 +293,7 @@ describe("commit", () => {
       const before = info(), procExe = `/proc/${/tgd=(\d+)/.exec(before)![1]}/exe`;
       const next = tgd(r, "commit", stage(r, { version: "0.2.0", binaries }));
       assert.equal(next.previous, first.dir);
-      assert.equal(tgd(r, "revert", String(first.dir), String(next.dir)).ok, false);
+      assert.equal(tgd(r, "revert", String(first.dir), String(first.install_id), String(next.dir)).ok, false);
       assert.equal(info(), before, "a refused revert leaves the session running");
       writeFileSync(join(r.dir, run, "switch.req"), "switch\n");
       await until(() => read(r, "ui.log").includes(`${next.dir}/lib/loader.so`) && info() !== before && info().includes("healthy=1"));
@@ -271,7 +318,7 @@ describe("commit", () => {
       await until(() => maps().includes(mapped));
       const b = tgd(r, "commit", stage(r, { version: "0.2.0" })).dir;
       const c = tgd(r, "commit", stage(r, { version: "0.3.0" })).dir;
-      assert.deepEqual(tgd(r, "revert", String(c), String(b)), { ok: true, swapped: true, current: b });
+      assert.deepEqual(tgd(r, "revert", String(c), installId(r), String(b)), { ok: true, swapped: true, current: b });
       assert.deepEqual(tgd(r, "status").other_versions, [a]);
       assert.ok(maps().includes(mapped + "\n"));
       assert.ok(vendorRo(r));
@@ -290,7 +337,7 @@ describe("commit", () => {
     const full = tgd(small, "commit", stage(r, { version: "0.3.0", ...pad }));
     assert.equal(full.ok, false);
     assert.match(String(full.error), /not enough space/);
-    assert.deepEqual(tgd(r, "revert", String(b), String(a)), { ok: true, swapped: true, current: a });
+    assert.deepEqual(tgd(r, "revert", String(b), installId(r), String(a)), { ok: true, swapped: true, current: a });
     assert.equal(tgd(small, "commit", stage(r, { version: "0.3.0", ...pad })).ok, false, "retired in this boot: kept");
     assert.ok(retired(r, b));
     const c = tgd(rebooted(small), "commit", stage(r, { version: "0.3.0", ...pad }));
@@ -357,7 +404,7 @@ describe("commit", () => {
       bad();
       assert.equal(tgd(r, "finalize").ok, false);
       assert.equal(tgd(r, "commit", stage(r, { version: "0.3.0" })).ok, false);
-      assert.equal(tgd(r, "revert", String(b), String(a)).ok, false);
+      assert.equal(tgd(r, "revert", String(b), installId(r), String(a)).ok, false);
       assert.ok(existsSync(join(r.dir, "vendor/tinkerglass", String(a))) && existsSync(join(r.dir, "vendor/tinkerglass", String(b))));
     }
   });
@@ -375,15 +422,15 @@ describe("commit", () => {
     const r = makeRoot();
     const a = tgd(r, "commit", stage(r, { version: "0.1.0" })).dir;
     const b = tgd(r, "commit", stage(r, { version: "0.2.0" })).dir;
-    const stale = tgd(r, "settle", String(a), "arm");
+    const stale = tgd(r, "settle", String(a), installId(r), "arm");
     assert.match(String(stale.error), /a later install replaced it/);
     assert.equal(tgd(r, "status").armed, false, "boot start untouched");
-    const noBoot = tgd(withEnv(r, { TG_TEST_BOOT_ID: "not-an-id" }), "settle", String(b), "arm");
+    const noBoot = tgd(withEnv(r, { TG_TEST_BOOT_ID: "not-an-id" }), "settle", String(b), installId(r), "arm");
     assert.deepEqual([noBoot.ok, noBoot.cleanup, noBoot.boot], [true, "failed (see the log)", "armed"]);
     assert.ok(existsSync(join(r.dir, "vendor/tinkerglass", String(a))));
     assert.ok(vendorRo(r));
     writeFileSync(join(r.dir, "mounts/ro-fail"), "");
-    const ro = tgd(r, "settle", String(b), "disarm");
+    const ro = tgd(r, "settle", String(b), installId(r), "disarm");
     assert.equal(ro.ok, false);
     assert.match(String(ro.error), /NOT read-only/);
     assert.equal(tgd(r, "status").armed, true, "no boot start change after a hard failure");
@@ -393,7 +440,7 @@ describe("commit", () => {
     const r = makeRoot();
     const a = tgd(r, "commit", stage(r, { version: "0.1.0" })).dir;
     const b = tgd(r, "commit", stage(r, { version: "0.2.0" })).dir;
-    const res = tgd(withEnv(r, { TG_TEST_FSYNC_FAIL: "1" }), "revert", String(b), String(a));
+    const res = tgd(withEnv(r, { TG_TEST_FSYNC_FAIL: "1" }), "revert", String(b), installId(r), String(a));
     assert.deepEqual([res.ok, res.swapped, res.current], [false, true, a]);
     assert.match(String(res.error), /not synced/);
     assert.equal(readlinkSync(join(r.dir, "vendor/tinkerglass/current")), a);
