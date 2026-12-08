@@ -75,6 +75,10 @@ export function menuText(mods: BundleMod[]): string {
       });
     });
   }
+  // core.menu holds this many entries, core ones included, and drops the rest (the console's own
+  // among them, or one of Apps' rows); the menu service's C entries take what is left
+  if (rows.length > device.limits.menu_entries)
+    throw new Error(`${rows.length} menu entries in this selection; the goggles' menu holds ${device.limits.menu_entries}`);
   rows.sort((a, b) => a.prio - b.prio);
   return rows.map((r) => r.line + "\n").join("");
 }

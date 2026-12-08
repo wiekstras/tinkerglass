@@ -10,6 +10,7 @@ import { buildHostTgd } from "../../../device/runtime/tgd/test/hostbuild.ts";
 import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } from "../src/bundle.ts";
 import { validateManifest, configText, needsReload, parseConfig, type Manifest } from "../src/manifest.ts";
 import { compareVersions, defaultSelection, makePlan, menuText, resolveSelection, updateFor } from "../src/plan.ts";
+import { device } from "../src/contract.ts";
 
 const { after, before, test } = linuxC;
 
@@ -102,6 +103,15 @@ test("menu file: a kind and its state follow the args; validation refuses bad on
   assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", kind: "app", state: "a/b" }] }), /only a toggle/);
   assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", kind: "toggle", state: "../etc" }] }), /bad state/);
   assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", kind: "menu" }] }), /bad kind/);
+});
+
+test("menu file: no more entries than core.menu holds, the core ones counted", () => {
+  const base = { schema: 2, version: "1", summary: "s", build: { bins: { b: { src: ["b.c"] } } } };
+  const mod = (id: string, n: number) => ({ files: [], manifest: validateManifest({ ...base, id, name: id,
+    menu: Array.from({ length: n }, (_, i) => ({ label: `E${i}`, run: "b" })) }) });
+  const limit = device.limits.menu_entries;
+  assert.equal(menuText([mod("core.settings", 1), mod("many", limit - 1)]).split("\n").filter(Boolean).length, limit);
+  assert.throws(() => menuText([mod("core.settings", 1), mod("many", limit)]), /menu holds/);
 });
 
 test("plan: loader first, core in fixed order, the boot rc in every version", async () => {
