@@ -212,6 +212,21 @@ describe("commit", () => {
     });
   });
 
+  test("a selected switch target stays published through subsequent commits", async () => {
+    const r = makeRoot();
+    assert.equal(tgd(r, "commit", stage(r)).ok, true);
+    const worker = session(withEnv(r, { TG_TEST_SETTLE_MS: "2500" }), "start");
+    try {
+      await until(() => !!read(r, "ui.log"));
+      const b = tgd(r, "commit", stage(r, { version: "0.2.0" }));
+      writeFileSync(join(r.dir, "data/vendor/tinkerglass/run/switch.req"), "switch\n");
+      await until(() => read(r, "data/vendor/tinkerglass/log/tinkerglass.log").includes(`switching to ${b.dir}`));
+      for (const version of ["0.3.0", "0.4.0"]) assert.equal(tgd(r, "commit", stage(r, { version })).ok, true);
+      assert.ok(existsSync(join(r.dir, "vendor/tinkerglass", String(b.dir))), "preload paths remain published");
+      await until(() => read(r, "data/vendor/tinkerglass/run/session").includes(`healthy=1 dir=${b.dir}`));
+    } finally { worker.kill(); await exited(worker); }
+  });
+
   for (const op of ["replacement commit", "guarded revert"]) test(`a failed ${op} before the swap keeps the current rollback receipt`, () => {
     const r = makeRoot(), a = tgd(r, "commit", stage(r)), b = tgd(r, "commit", stage(r, { version: "0.2.0" }));
     const block = join(r.dir, "vendor/tinkerglass/.current.new");

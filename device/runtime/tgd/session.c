@@ -432,7 +432,7 @@ static int daemonize(void) {
 
 /* LD_PRELOAD and the module count from the resolved current version dir (so an install
  * during the session doesn't change what a respawn loads), and the core processes of that version. */
-static char *load_version(const idx_t *x, int *expected, tgd_cores *cores, char *real) {
+static char *load_version(const idx_t *x, int *expected, tgd_cores *cores, char *real, int *pin) {
     char cur[TGC_PATH_MAX];
     tgc_path(cur, sizeof cur, TG_PATH_CURRENT);
     if (!realpath(cur, real)) return NULL;
@@ -442,6 +442,9 @@ static char *load_version(const idx_t *x, int *expected, tgd_cores *cores, char 
     size_t cap = (size_t)x->npreload * (TGC_PATH_MAX + 1) + 1;
     char *preload = calloc(1, cap);
     if (!preload) return NULL;
+    char index[PATH_MAX];
+    if (snprintf(index, sizeof index, "%s/%s", real, TG_FILE_INDEX) >= (int)sizeof index ||
+        (*pin = open(index, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)) < 0) { free(preload); return NULL; }
     for (int i = 0; i < x->npreload; i++) {
         size_t l = strlen(preload);
         snprintf(preload + l, cap - l, "%s%s/%s", i ? ":" : "", real, x->preload[i]);
@@ -596,7 +599,8 @@ int cmd_session(int boot, int detach) {
     char real[PATH_MAX];
     int expected = 0;
     tgd_cores cores;
-    char *preload = load_version(&x, &expected, &cores, real);
+    int pin;
+    char *preload = load_version(&x, &expected, &cores, real, &pin);
     close(admission);
     idx_free(&x);
     if (!preload) {
@@ -703,19 +707,25 @@ int cmd_session(int boot, int detach) {
          * UI, hub and apps, without the stock UI in between, so no stock UI has to settle
          * first. tgd itself stays this one until the next start. */
         runf(p, sizeof p, TG_FILE_SWITCH_REQ);
+        int selecting = -1;
         if (tgc_exists(p)) {
+            selecting = tgd_lock_vendor(LOCK_SH | LOCK_NB);
+            if (selecting < 0 && errno != EWOULDBLOCK) { unlink(p); tgc_log('E', "tgd", "cannot lock /vendor for switch"); }
+        }
+        if (selecting >= 0) {
             unlink(p);
             idx_t nx;
             char nreal[PATH_MAX];
-            int nexp = 0;
+            int nexp = 0, npin;
             tgd_cores ncores;
             char *npre = NULL;
             if (tgd_load_current(&nx, err, sizeof err) == 0) {
                 char terr[300] = "";
                 if (tgd_tree_ensure(&nx, terr, sizeof terr) != 0) tgc_log('W', "tgd", "%s: %s", mode, terr);
-                npre = load_version(&nx, &nexp, &ncores, nreal);
+                npre = load_version(&nx, &nexp, &ncores, nreal, &npin);
                 idx_free(&nx);
             }
+            close(selecting);
             if (!npre) {
                 tgc_log('E', "tgd", "%s: switch: cannot load the installed version (%s); this one keeps running", mode, err);
                 continue;
@@ -739,6 +749,8 @@ int cmd_session(int boot, int detach) {
                 mode = "start";
             }
             free(preload);
+            close(pin);
+            pin = npin;
             preload = npre;
             strcpy(real, nreal);
             expected = nexp;
@@ -830,6 +842,7 @@ int cmd_session(int boot, int detach) {
         }
     }
     cores_finish(&cores);  /* after the stock UI is back; bounded */
+    close(pin);
     free(preload);
     runf(p, sizeof p, TG_FILE_SESSION);
     unlink(p);
