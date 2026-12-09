@@ -1,0 +1,18 @@
+{
+  "schema": 3,
+  "platforms": { "zv902": "1.0.1600" },
+  "sdk": "^1.0.0",
+  "id": "pip_swap",
+  "name": "PIP Swap",
+  "version": "0.1.0",
+  "summary": "Double tap keeps the quad's video full screen and shows the goggles' camera small in the top left.",
+  "description": "Stock double tap shows the passthrough camera full screen with the quad's video in a small window. With this mod the quad's video stays full screen and the camera appears as a small window in the top left; a second double tap goes back. The mod restarts DJI's media server once per boot to load its hooks there.",
+  "license": "AGPL-3.0-or-later",
+  "maturity": "alpha",
+  "default": false,
+  "capabilities": ["restarts DJI's media server with this mod's hooks once per boot", "changes the double-tap camera view"],
+  "build": { "preload": { "src": ["pip_swap.c"], "libs": ["log"] } },
+  "config": {
+    "enabled": { "type": "bool", "label": "Swap the double-tap view", "default": true, "live": true }
+  }
+}
