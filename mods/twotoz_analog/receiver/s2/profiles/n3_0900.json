@@ -1,0 +1,53 @@
+{
+  "id": "n3_0900",
+  "label": "Goggles N3 (e3t_zv300), firmware 01.00.0900",
+  "product": "e3t_zv300",
+  "firmware": "01.00.0900",
+  "status": "upstream",
+  "status_note": "Addresses published by OpenDJI (commit c140dbf). Kept for reference; not our target.",
+  "fingerprint": {
+    "ro_build_incremental": null,
+    "omc_check_addr": "0x88c",
+    "omc_expect_word": "0x00028781"
+  },
+  "ap": {
+    "omc_slot": "0x890",
+    "omc_init": "0x00028781",
+    "ap_log": "0x0000587d",
+    "kal_task_create": "0x00023391",
+    "vtask_delay": "0x0003a7d9",
+    "xtask_get_tick": "0x0003f6e9",
+    "dev_find_name": "0x0000e4cd",
+    "dev_open_id": "0x0000e529",
+    "dev_read": "0x0000e555",
+    "dev_write": "0x0000e5e1"
+  },
+  "lk": {
+    "tbb_ap_byte": "0x6110bcc9",
+    "tbb_ap_noj": "0x57",
+    "tbb_boot_bytes": ["0x6110bcca", "0x6110bccb", "0x6110bccc", "0x6110bccd", "0x6110bcce", "0x6110bcd0", "0x6110bcd1"],
+    "tbb_boot_value": "0x06"
+  },
+  "l1c_band4": {
+    "check_addr": "0x71047e3c",
+    "check_value": "0x0a8009eb",
+    "patches": [
+      ["0x71047e30", "0x00000000"],
+      ["0x71047e3c", "0x0adf08ec"],
+      ["0x71047e40", "0x00537924"],
+      ["0x71047e48", "0x00000000"],
+      ["0x7104b054", "0x00000888"],
+      ["0x7104b058", "0x000008ec"],
+      ["0x7104b064", "0x00000064"],
+      ["0x7104b068", "0x000001f4"]
+    ]
+  },
+  "l1c_runtime": {
+    "layout": "n3",
+    "dump_base_ptr": "0x71201ddc",
+    "rxdfe_dump_ctl": "0x71202e64",
+    "rf_cur_nf": "0x71238dac",
+    "slots": ["0x7125331c", "0x71253324", "0x71253328"],
+    "stock": ["0x00050000", "0x0a000200", "0x00010856"]
+  }
+}

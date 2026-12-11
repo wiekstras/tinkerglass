@@ -1,0 +1,53 @@
+{
+  "id": "g3_1400",
+  "label": "Goggles 3 (e3t_zv902), firmware 01.00.1400",
+  "product": "e3t_zv902",
+  "firmware": "01.00.1400",
+  "status": "upstream",
+  "status_note": "Addresses published by OpenDJI (commit c140dbf), live-verified by them on their unit. Not reproduced by us.",
+  "fingerprint": {
+    "ro_build_incremental": null,
+    "omc_check_addr": "0x894",
+    "omc_expect_word": "0x0000a625"
+  },
+  "ap": {
+    "omc_slot": "0x898",
+    "omc_init": "0x0000a625",
+    "ap_log": "0x00006409",
+    "kal_task_create": "0x0001e3d1",
+    "vtask_delay": "0x00031809",
+    "xtask_get_tick": "0x000350ed",
+    "dev_find_name": "0x0000e311",
+    "dev_open_id": "0x0000e36d",
+    "dev_read": "0x0000e399",
+    "dev_write": "0x0000e425"
+  },
+  "lk": {
+    "tbb_ap_byte": "0x6110bcc9",
+    "tbb_ap_noj": "0x57",
+    "tbb_boot_bytes": ["0x6110bcca", "0x6110bccb", "0x6110bccc", "0x6110bccd", "0x6110bcce", "0x6110bcd0", "0x6110bcd1"],
+    "tbb_boot_value": "0x06"
+  },
+  "l1c_band4": {
+    "check_addr": "0x71047084",
+    "check_value": "0x0a8009eb",
+    "patches": [
+      ["0x71047078", "0x00000000"],
+      ["0x71047084", "0x0adf08ec"],
+      ["0x71047088", "0x00537924"],
+      ["0x71047090", "0x00000000"],
+      ["0x710493f4", "0x00000888"],
+      ["0x710493f8", "0x000008ec"],
+      ["0x71049408", "0x01f40000"],
+      ["0x7104940c", "0x02270000"]
+    ]
+  },
+  "l1c_runtime": {
+    "layout": "g3",
+    "dump_base_ptr": "0x71202780",
+    "rxdfe_dump_ctl": "0x71203634",
+    "rf_cur_nf": "0x71248f7c",
+    "slots": ["0x71286ab0", "0x71286ab8", "0x71286abc", "0x71286ac4", "0x71286ac8"],
+    "stock": ["0x00040a00", "0x08560001", "0x00000005", "0x00040a00", "0x00050856"]
+  }
+}

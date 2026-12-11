@@ -52,8 +52,24 @@ void tg_ui_close(tg_ui *ui);
 
 uint32_t *tg_ui_pixels(tg_ui *ui);                /* canvas, TG_UI_W x TG_UI_H */
 int tg_ui_present(tg_ui *ui);                     /* 0 ok */
-/* Next key, waiting up to timeout_ms (-1 = forever). TG_UI_NONE on timeout. */
+/* Next key, waiting up to timeout_ms (-1 = forever, 0 = only what is already
+ * there). TG_UI_NONE on timeout. */
 int tg_ui_key(tg_ui *ui, int timeout_ms);
+/* Also return TG_UI_NONE when wake_fd is readable. A negative fd disables it. */
+int tg_ui_key_or_fd(tg_ui *ui, int timeout_ms, int wake_fd);
+
+/* ---- video ------------------------------------------------------------- */
+/* Show a w x h NV12 picture (Y plane, then interleaved U/V, both `stride` bytes
+ * per row; BT.601/709 limited range, w and h even) scaled to the full screen
+ * height at a display aspect of aspect_w:aspect_h (4, 3 for analog video),
+ * centred with black bars, with the OSD (tg_ui_osd_commit) blended over it.
+ * Full screen only: -1 in popup mode. Video doesn't go through the canvas, so
+ * an app can show frames at the source rate without a BGRA conversion. */
+int tg_ui_present_video(tg_ui *ui, const uint8_t *nv12, int w, int h, int stride, int aspect_w, int aspect_h);
+/* Take the canvas as the OSD for tg_ui_present_video: transparent pixels (alpha
+ * 0) show the video, others are blended by their alpha. Converted once here, so
+ * call it when the OSD changes, not every frame. clear = 1 removes the OSD. */
+void tg_ui_osd_commit(tg_ui *ui, int clear);
 
 /* ---- drawing ---------------------------------------------------------- */
 void tg_ui_gradient(tg_ui *ui, uint32_t top, uint32_t bottom);

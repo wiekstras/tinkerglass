@@ -1,0 +1,88 @@
+{
+  "id": "g3_1600",
+  "label": "Goggles 3 (e3t_zv902), firmware 01.00.1600 (build 38460) - OUR UNIT",
+  "product": "e3t_zv902",
+  "firmware": "01.00.1600",
+  "status": "ported",
+  "status_note": "Ported by hand 2026-12-07 from our own unit's dumps (port lk/dump). port find only pinned ap_log, and wrongly (0x2f0bb is a b.w veneer). Disassembly of the 1600 AP ITCM shows every AP symbol at the SAME address as G3 1400: init table entry 0x898 = omc_init (named), dev_* by semantics, vTaskDelay/tick by FreeRTOS shape, ap_log via its function-pointer variable 0x35a30 (~200 users, e.g. log(6, \"INFO:length is out of range...\")). kal_task_create by shape only (L2 on the ladder checks it). l1c_band4: the 8 patch words are G3 1400's; the 1600 L1C (decrypted image) has the same band tables at the same addresses, and all 8 stock words are checked on the die before writing (see l1c_band4.stock). L1C runtime (port live, 2026-12-07): scan slots found at 0x71286ab0 (unique); dump_base_ptr 0x71202780 holds 0x50020000 (2nd candidate 0x71240dc4 also does; 1400's address chosen); rxdfe_dump_ctl 0x71203634 holds 0x0103ff00 (ctl layout, disabled); rf_cur_nf 0x71248f7c low16 0x0a00 inside stock band 4. All equal to 1400. First bringup on our unit 2026-12-07: hook ladder L1-L7 ok, cfg accepted, tune 5806 locks in 40 ms, I/Q received (doc 13). Not 'ported' until an analog picture is seen. 2026-12-07: analog picture received from a real VTX on R5 (NTSC, sync 94%) -> status ported by the owner's test. Band-4 patch ported 2026-12-07 from the 1600 L1C image; NOT yet run on the die (verify a lock outside 5725-5874 MHz).",
+  "fingerprint": {
+    "ro_build_incremental": "38460",
+    "omc_check_addr": "0x894",
+    "omc_expect_word": "0x0000a625"
+  },
+  "ap": {
+    "omc_slot": "0x898",
+    "omc_init": "0x0000a625",
+    "ap_log": "0x00006409",
+    "kal_task_create": "0x0001e3d1",
+    "vtask_delay": "0x00031809",
+    "xtask_get_tick": "0x000350ed",
+    "dev_find_name": "0x0000e311",
+    "dev_open_id": "0x0000e36d",
+    "dev_read": "0x0000e399",
+    "dev_write": "0x0000e425"
+  },
+  "lk": {
+    "tbb_ap_byte": "0x6110bcc9",
+    "tbb_ap_noj": "0x57",
+    "tbb_boot_bytes": [
+      "0x6110bcca",
+      "0x6110bccb",
+      "0x6110bccc",
+      "0x6110bccd",
+      "0x6110bcce",
+      "0x6110bcd0",
+      "0x6110bcd1"
+    ],
+    "tbb_boot_value": "0x06"
+  },
+  "l1c_band4": {
+    "check_addr": "0x71047084",
+    "check_value": "0x0a8009eb",
+    "stock": [
+      ["0x71047078", "0x09ea08ec"],
+      ["0x71047084", "0x0a8009eb"],
+      ["0x71047088", "0x00575d3c"],
+      ["0x71047090", "0x0ab30a81"],
+      ["0x710493f4", "0x08ec0888"],
+      ["0x710493f8", "0x0a8109eb"],
+      ["0x71049408", "0x009600ff"],
+      ["0x7104940c", "0x02270032"]
+    ],
+    "patches": [
+      ["0x71047078", "0x00000000"],
+      ["0x71047084", "0x0adf08ec"],
+      ["0x71047088", "0x00537924"],
+      ["0x71047090", "0x00000000"],
+      ["0x710493f4", "0x00000888"],
+      ["0x710493f8", "0x000008ec"],
+      ["0x71049408", "0x01f40000"],
+      ["0x7104940c", "0x02270000"]
+    ]
+  },
+  "l1c_runtime": {
+    "layout": "g3",
+    "dump_base_ptr": "0x71202780",
+    "rxdfe_dump_ctl": "0x71203634",
+    "rf_cur_nf": "0x71248f7c",
+    "slots": [
+      "0x71286ab0",
+      "0x71286ab8",
+      "0x71286abc",
+      "0x71286ac4",
+      "0x71286ac8"
+    ],
+    "stock": [
+      "0x00040a00",
+      "0x08560001",
+      "0x00000005",
+      "0x00040a00",
+      "0x00050856"
+    ]
+  },
+  "iq8x4": {
+    "dump_cfg": "0x00103100",
+    "status": "reported",
+    "note": "Phase D (#17). No IQ8X4 word of its own: with ant mask 0x0f the stock stream word 0x00103100 makes the RXDFE dump write 8-bit I/Q of all four antennas, [I0 Q0 I1 Q1 I2 Q2 I3 Q3] a sample (8 B at bw=4, two samples in 16 B at bw=5). The records are clean only with all four antennas in one path mode: the hook's rk_cal_align moves mode-3 antennas to mode 2 (L1C cal table 0x7120eb50 + 0xe0 + a*0x1c, result copy 0x73194b30 + a*0x24, RAM only). Source: upstream tinkerglass mods/analog (main 7e2587e, 2026-12-09 measurements on fw 1600). Status 'reported' = another implementation's evidence; not yet seen on our unit. Check with `iq8x4-probe` (analog.cmd) and `python -m recked_analog.iq8x4 classify iq8x4.raw`, then Quadversity (doc HARDWARE-VALIDATION Gate D)."
+  }
+}

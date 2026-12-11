@@ -49,6 +49,11 @@ struct tg_ui {
     int dump_n;                      /* host builds */
     const char *note;                /* tg_ui_note, for the next screen */
     int note_failed;                 /* red, not the accent */
+    /* video: the OSD as NV12 + alpha (tg_ui_osd_commit), the cached horizontal scale */
+    uint8_t *osd_y, *osd_a, *osd_uv, *osd_uva;
+    uint8_t osd_row[TG_UI_H];        /* rows with any OSD pixel */
+    int32_t *vx;                     /* per output column: source column << 8 | weight */
+    int vx_w, vx_dw;
 };
 
 void ui_log(tg_ui *ui, char level, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
